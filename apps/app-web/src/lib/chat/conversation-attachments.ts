@@ -16,6 +16,7 @@
  * Contract: docs/architecture/features/chat-app.md → "Conversation attachment
  * trays (M5, WP-F)". [COMP:app-web/conversation-attachments]
  */
+import type { StagedRecording } from "@/lib/recordings/use-recording-upload";
 import type { Attachment } from "@/lib/use-file-attachments";
 import { currentOfflineWriteAuthority } from "@/lib/offline/application-write-authority";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
@@ -30,6 +31,10 @@ const DEFAULT_DETACHED_TRAY_CAP = 12;
 /** One composer's chips plus the upload bookkeeping that must outlive a mount. */
 export type AttachmentTray = {
   getSnapshot: () => Attachment[];
+  getRecordings: () => { rows: StagedRecording[]; pending: number };
+  setRecordings: (next: StagedRecording[] | ((rows: StagedRecording[]) => StagedRecording[])) => void;
+  stageRecording: (upload: () => Promise<StagedRecording | null | undefined>) => Promise<void>;
+  occupied: () => boolean;
   subscribe: (listener: () => void) => () => void;
   /** Replace the chips; ignored once the tray is disposed. */
   update: (next: (prev: Attachment[]) => Attachment[]) => void;
@@ -61,11 +66,36 @@ function createTrayRecord(
   onSubscribe: (record: TrayRecord) => void = () => {},
 ): TrayRecord {
   let chips: Attachment[] = [];
+  let recordings = { rows: [] as StagedRecording[], pending: 0 };
   let disposed = false;
   const listeners = new Set<() => void>();
   const notify = () => { for (const listener of [...listeners]) listener(); };
   const tray: AttachmentTray = {
     getSnapshot: () => chips,
+    occupied: () => !!(chips.length || tray.pending.size || recordings.rows.length || recordings.pending),
+    getRecordings: () => recordings,
+    setRecordings(next) {
+      if (disposed) return;
+      recordings = { ...recordings, rows: typeof next === "function" ? next(recordings.rows) : next };
+      notify();
+      onChange();
+    },
+    async stageRecording(upload) {
+      if (disposed) return;
+      const generation = tray.generation;
+      recordings = { ...recordings, pending: recordings.pending + 1 };
+      notify();
+      try {
+        const staged = await upload();
+        if (staged && generation === tray.generation) tray.setRecordings(rows => [...rows, staged]);
+      } finally {
+        if (!disposed) {
+          recordings = { ...recordings, pending: recordings.pending - 1 };
+          notify();
+          onChange();
+        }
+      }
+    },
     subscribe(listener) {
       listeners.add(listener);
       onSubscribe(record);
@@ -100,6 +130,7 @@ function createTrayRecord(
       tray.pending.clear();
       revokePreviews(chips);
       chips = [];
+      recordings = { rows: [], pending: 0 };
       notify();
     },
   };
@@ -143,7 +174,7 @@ export function createConversationAttachmentStore(options: ConversationAttachmen
     const kept: TrayRecord[] = [];
     for (const record of [...records.values()]) {
       if (record.listeners.size > 0) continue;
-      if (record.tray.getSnapshot().length === 0 && record.tray.pending.size === 0) {
+      if (!record.tray.occupied()) {
         records.delete(record.key);
         continue;
       }
@@ -195,7 +226,7 @@ export function createConversationAttachmentStore(options: ConversationAttachmen
     if (!source || source.tray.isDisposed()) return false;
     const target = records.get(toKey);
     if (target && !target.tray.isDisposed()) {
-      if (target.tray.getSnapshot().length > 0 || target.tray.pending.size > 0) return false;
+      if (target.tray.occupied()) return false;
       drop(target);
     }
     records.delete(fromKey);

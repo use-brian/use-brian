@@ -15,7 +15,8 @@ vi.mock('@/contexts/primary-assistant',()=>({usePrimaryAssistant:()=>({assistant
 vi.mock('@/lib/api/views',()=>({listWorkspaceAssistants:mocks.roster}))
 vi.mock('@/lib/api/workspace-search',()=>({searchWorkspace:mocks.search,previewWorkspaceSearchItem:mocks.preview}))
 vi.mock('@/lib/active-assistant',()=>({readActiveAssistantId:()=>null,resolveDraftAssistantId:()=> 'assistant'}))
-vi.mock('@/lib/chat-handoff',()=>({stashChatHandoff:mocks.stash,personalChatHandoffPath:()=>'/w/ws/chat?v=personal&assistant=assistant'}))
+let viewer='person'
+vi.mock('@/lib/chat-handoff',()=>({chatHandoffScope:()=>viewer,stashChatHandoff:mocks.stash,personalChatHandoffPath:()=>'/w/ws/chat?v=personal&assistant=assistant'}))
 vi.mock('@/lib/surface-cache-invalidation',()=>({SURFACE_CACHE_SPINE_EVENTS:['sidan:brain-refresh','brian:organization-changed']}))
 const strong:WorkspaceSearchItem={key:'task:1',id:'1',kind:'tasks',title:'Atlas',snippet:'<img src=x onerror=alert(1)>',source:'tasks',match:'exact',target:{type:'brain',id:'1',primitive:'tasks'}}
 let host:HTMLDivElement,root:Root
@@ -28,7 +29,7 @@ beforeEach(()=>{
   vi.useFakeTimers({toFake:['setTimeout','clearTimeout','requestAnimationFrame','cancelAnimationFrame']});
   (globalThis as unknown as {IS_REACT_ACT_ENVIRONMENT:boolean}).IS_REACT_ACT_ENVIRONMENT=true
   host=document.createElement('div');document.body.append(host);root=createRoot(host);vi.clearAllMocks()
-  mocks.path='/w/ws/p';mocks.stash.mockReturnValue('request-id');mocks.roster.mockResolvedValue([{id:'assistant',name:'Fixture assistant'}]);mocks.search.mockResolvedValue(response());mocks.preview.mockResolvedValue({...strong,text:'Authorized detail'})
+  viewer='person';mocks.path='/w/ws/p';mocks.stash.mockReturnValue('request-id');mocks.roster.mockResolvedValue([{id:'assistant',name:'Fixture assistant'}]);mocks.search.mockResolvedValue(response());mocks.preview.mockResolvedValue({...strong,text:'Authorized detail'})
 })
 afterEach(()=>{try{act(()=>root.unmount());host.remove()}finally{vi.useRealTimers()}})
 describe('[COMP:app-web/workspace-search] persistent modal behavior',()=>{
@@ -53,6 +54,19 @@ describe('[COMP:app-web/workspace-search] persistent modal behavior',()=>{
     expect(document.activeElement).toBe(input)
     expect(input.getAttribute('aria-activedescendant')).toContain('task%3A1');expect(document.querySelector('img')).toBeNull()
     key(input,'Enter');await tick();expect(mocks.push).toHaveBeenCalledWith('/w/ws/brain?row=1');expect(mocks.stash).not.toHaveBeenCalled()
+  })
+  it('does not submit text authored before a viewer change',async()=>{
+    render(<WorkspaceSearchDialog workspaceId="ws" open onClose={mocks.close}/>);const input=await type('private question')
+    viewer='other';key(input,'Enter');await tick()
+    expect(mocks.stash).not.toHaveBeenCalled();expect(mocks.push).not.toHaveBeenCalled()
+    render(<WorkspaceSearchDialog workspaceId="ws" open onClose={mocks.close}/>);await tick()
+    expect(document.querySelector<HTMLInputElement>('[data-workspace-search-input]')?.value).toBe('')
+  })
+  it('does not hand off a search if the viewer changes during recipient validation',async()=>{
+    render(<WorkspaceSearchDialog workspaceId="ws" open onClose={mocks.close}/>);const input=await type('private question')
+    mocks.roster.mockImplementationOnce(async()=>{viewer='other';return [{id:'assistant',name:'Fixture assistant'}]})
+    key(input,'Enter');await tick()
+    expect(viewer).toBe('other');expect(mocks.stash).not.toHaveBeenCalled();expect(mocks.push).not.toHaveBeenCalled()
   })
   it('defaults a weak-only complete result to Ask and keeps weak results selectable',async()=>{
     mocks.search.mockResolvedValue(response([{...strong,match:'body'}]));render(<WorkspaceSearchDialog workspaceId="ws" open onClose={mocks.close}/>)

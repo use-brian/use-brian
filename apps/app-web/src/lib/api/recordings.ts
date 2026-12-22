@@ -283,10 +283,11 @@ export async function startRecordingUpload(params: {
   onProgress?: (progress: number) => void;
   kind?: "memo" | "meeting";
   recoveryId?: string;
+  session?: PinnedOfflineSession;
 }): Promise<{ recordingId: string }> {
   const journal = params.recoveryId ? await captureUploadJournal(params.workspaceId, params.recoveryId) : null;
   if (journal?.state.recordingId) return { recordingId: journal.state.recordingId };
-  const session = journal ? await journal.session() : null;
+  const session = journal ? await journal.session() : params.session;
   const prepareCode = "recording_upload_prepare_failed";
   const completeCode = "recording_upload_complete_failed";
   const storageCode = "recording_upload_storage_failed";
@@ -321,6 +322,7 @@ export async function startRecordingUpload(params: {
   if (!start) {
     const mint = await post("upload-url", { ...scope, fileName: params.file.name, mime, sizeBytes: params.file.size }, prepareCode);
     start = await mint.json();
+    session?.assertCurrent();
   }
   // Reject incomplete plans before sending any bytes or asking for adoption.
   let plannedBytes = 0;
@@ -340,9 +342,10 @@ export async function startRecordingUpload(params: {
     params.onProgress?.(progress);
   };
   for (const part of completing ? [] : start.parts) {
-    journal?.assertCurrent();
     const body = params.file.slice(part.offset, part.offset + part.sizeBytes);
     for (let attempt = 0; ; attempt += 1) {
+      // A changed account is not a transient storage error. Do not retry it.
+      session?.assertCurrent();
       try {
         // Parts are independent signed objects, including on local storage.
         // The canonical chunk uploader signs application/octet-stream.
@@ -370,6 +373,7 @@ export async function startRecordingUpload(params: {
         await new Promise((resolve) => globalThis.setTimeout(resolve, (attempt + 1) * 250));
       }
     }
+    session?.assertCurrent();
     report(part.offset + part.sizeBytes);
   }
   if (journal) await journal.save({ plan: start, completing: true });
@@ -382,6 +386,7 @@ export async function startRecordingUpload(params: {
     throw error;
   }
   const result = await completion.json().catch(() => null) as { recordingId?: string } | null;
+  session?.assertCurrent();
   if (!result?.recordingId) throw new RecordingApiError("Invalid recording completion", 502, completeCode);
   if (journal) await journal.save({ recordingId: result.recordingId });
   return { recordingId: result.recordingId };

@@ -4,8 +4,9 @@ import type { ContentBlock, LLMProvider, Message } from '@use-brian/agent-runtim
 import type { ExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
 import { inheritScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
 import type { CurrentAuthorityBoundary, Tool, ToolContext } from '@use-brian/agent-runtime/tools/types.js'
-import { MODEL_REGISTRY, registryRow, isRegistryModelAvailable, type ProviderAvailability } from '@use-brian/shared/model-registry'
+import { MODEL_REGISTRY, QWEN_CODING_PLAN, ALIYUN_TOKEN_PLAN, isPersonalPlan, registryRow, isRegistryModelAvailable, type ProviderAvailability } from '@use-brian/shared/model-registry'
 import { MODEL_MAP, resolveModel, resolveChatModelSelection, ensureServableModel, tierForModel, backgroundModelFor, chatTierBudget } from '../model-resolution.js'
+import { TOKEN_PLAN_PREFIX } from '../aliyun-token-plan.js'
 import { bindRecordedManagedRoute, decideImageTurnRoute, type ResolvedWorkspaceCustomLlm, type WorkspaceCustomLlmResolver } from '../custom-llm-runtime.js'
 import { isCustomLlmTier } from '../db/workspace-custom-llm-endpoints.js'
 import { bindToolsToAgentAccess, type ToolInvocationEffect } from '../context-scope/agent-access-tools.js'
@@ -178,6 +179,8 @@ export type TurnModelServices = {
   provider: LLMProvider
   configuredProviders: ProviderAvailability | undefined
   resolveWorkspaceCustomLlm: WorkspaceCustomLlmResolver | null
+  resolveCodingPlan?: import('../qwen-coding-plan.js').CodingPlan['resolve']
+  resolveTokenPlan?: import('../qwen-coding-plan.js').CodingPlan['resolve']
   resolveLegacyByoKey: ((workspaceId: string) => Promise<string | null>) | null
   buildLegacyByoProvider: ((apiKey: string) => LLMProvider) | null
 }
@@ -199,7 +202,7 @@ export type PreparedTurnModel = PreparedModelSelection & {
   providerKeySource: 'platform' | 'user'
   usedLegacyByoKey: boolean
   imageRoute: 'serve_on_route' | 'fall_back_to_builtin' | 'refuse'
-  refusal?: 'custom_model_unavailable'
+  refusal?: 'custom_model_unavailable' | 'coding_plan_unavailable'
   budget?: { maxTurns: number; maxToolCalls: number } | null
 }
 export type PreparedBackgroundModel = Omit<PreparedModelSelection, 'model'> & {
@@ -456,6 +459,24 @@ export function captureTurnModelPreparation(invocation: TurnModelInvocation, inp
       let refusal: PreparedTurnModel['refusal']
       let budget: PreparedTurnModel['budget']
       if (request.kind === 'web') {
+        if (isPersonalPlan(request.requestedModel)) {
+          // Never resolve through workspace defaults. No customLlm means workers
+          // cannot inherit this provider; it has no deployment routing table.
+          const actor = execution.identity
+          const eligible = workspaceId && !canonicalAccess.sharedAudience && lifecycle.channelType === 'web'
+            && actor.kind === 'attended' && actor.principal.kind === 'workspace_member'
+            && actor.principal.authenticationKind === 'native_session' && actor.principal.userId === actorUserId
+            && !request.researchMode && !request.metered && request.budgetStatus !== 'blocked'
+          const resolve = request.requestedModel === ALIYUN_TOKEN_PLAN.selector ? services.resolveTokenPlan : services.resolveCodingPlan
+          const personal = eligible ? await resolve?.({ workspaceId, userId: actorUserId }) : null
+          await current()
+          const row = registryRow(QWEN_CODING_PLAN.model)!
+          return Object.freeze({ provider: personal ?? services.provider, model: request.requestedModel,
+            logicalTier: 'standard', logicalModel: MODEL_MAP.standard, configuredProviders: undefined,
+            customLlm: null, providerKeySource: 'user', usedLegacyByoKey: false,
+            imageRoute: request.hasImage && !row.capabilities.vision ? 'refuse' : 'serve_on_route',
+            refusal: personal ? undefined : 'coding_plan_unavailable', maxTokens: row.maxOutput, inputTokenLimit: row.contextWindow })
+        }
         const explicit = request.requestedModel?.startsWith('custom:') ? request.requestedModel : undefined
         logicalModel = request.metered ? request.metered.alias : request.researchMode && request.budgetStatus !== 'downgraded'
           ? resolveModel('research', 'max_5x', request.budgetStatus) : resolveModel(explicit ? undefined : request.requestedModel, request.plan, request.budgetStatus)
@@ -491,14 +512,22 @@ export function captureTurnModelPreparation(invocation: TurnModelInvocation, inp
         runtime = workspaceId ? await resolveCustom({ workspaceId, requestedTier: logicalTier, allowDefault: true }) : null
         provider = runtime?.provider ?? services.provider; keySource = runtime?.providerKeySource ?? 'platform'
       } else {
+        if ([request.selectedCustomModel, request.selectedTier, request.fallbackModel, request.selectedMeteredModel].some(isPersonalPlan)) {
+          throw new Error('Personal subscription turns cannot be resumed.')
+        }
         const policy = resolveDurableResumePolicy(request, request.fallbackModel)
         logicalTier = policy.logicalTier; logicalModel = policy.logicalModel; budget = policy.budget
         if (request.selectedCustomModel) {
           const saved = request.selectedCustomModel
           if (workspaceId && !request.selectedLegacyByo && isCustomLlmTier(logicalTier)) {
-            runtime = saved.startsWith('custom:')
-              ? await resolveCustom({ workspaceId, requestedModel: saved, requestedTier: logicalTier, allowDefault: false })
-              : bindRecordedManagedRoute(saved, logicalTier, logicalTier, services.provider)
+            if (saved.startsWith(TOKEN_PLAN_PREFIX)) {
+              // A resumed workspace turn must still have the same exact tier binding.
+              runtime = await resolveCustom({ workspaceId, requestedTier: logicalTier, allowDefault: true })
+            } else {
+              runtime = saved.startsWith('custom:')
+                ? await resolveCustom({ workspaceId, requestedModel: saved, requestedTier: logicalTier, allowDefault: false })
+                : bindRecordedManagedRoute(saved, logicalTier, logicalTier, services.provider)
+            }
           }
           if (runtime?.selector !== saved) throw new Error('The model selected for this suspended turn is no longer available.')
         }

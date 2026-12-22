@@ -139,6 +139,59 @@ describe("[COMP:app-web/conversation-attachments] tray store", () => {
     expect(store.tray(SCOPE, SESSION).getSnapshot().map((chip) => chip.localId)).toEqual(["one"]);
   });
 
+  const clip = { recordingId: "staged", title: "Meeting", durationSeconds: 12, surchargeCredits: 0 };
+
+  it("keeps a pending-only recording with its original tray across adoption and a thread switch", async () => {
+    const { store, flush } = storeWithManualSweep();
+    const original = store.tray(SCOPE, FRESH);
+    const upload = deferred<typeof clip>();
+    const pending = original.stageRecording(() => upload.promise);
+    flush();
+    expect(store.lookup(SCOPE, FRESH)).toBe(original);
+    expect(original.getRecordings()).toEqual({ pending: 1, rows: [] });
+    expect(store.move(SCOPE, FRESH, SESSION)).toBe(true);
+    const next = store.tray(SCOPE, FRESH);
+    const other = store.tray(OTHER, SESSION);
+    upload.resolve(clip);
+    await pending;
+    flush();
+    expect(store.lookup(SCOPE, SESSION)).toBe(original);
+    expect(original.getRecordings()).toEqual({ pending: 0, rows: [clip] });
+    expect(next.occupied()).toBe(false);
+    expect(other.occupied()).toBe(false);
+  });
+
+  it("does not overwrite pending or staged recordings and releases failed operations", async () => {
+    const { store } = storeWithManualSweep();
+    const source = store.tray(SCOPE, FRESH);
+    const target = store.tray(SCOPE, SESSION);
+    const upload = deferred<typeof clip>();
+    const pending = target.stageRecording(() => upload.promise);
+    expect(store.move(SCOPE, FRESH, SESSION)).toBe(false);
+    upload.resolve(clip);
+    await pending;
+    expect(store.move(SCOPE, FRESH, SESSION)).toBe(false);
+    target.setRecordings([]);
+    await expect(target.stageRecording(async () => { throw Error("offline"); })).rejects.toThrow("offline");
+    expect(target.occupied()).toBe(false);
+    expect(store.move(SCOPE, FRESH, SESSION)).toBe(true);
+    expect(store.tray(SCOPE, SESSION)).toBe(source);
+  });
+
+  it.each(["clear", "viewer change"])("discards late recordings after %s", async (reason) => {
+    const { store } = storeWithManualSweep({ identity: () => OTHER });
+    const tray = store.tray(SCOPE, SESSION);
+    const upload = deferred<typeof clip>();
+    const pending = tray.stageRecording(() => upload.promise);
+    if (reason === "clear") tray.generation++;
+    else store.reconcileIdentity();
+    upload.resolve(clip);
+    await pending;
+    expect(tray.isDisposed()).toBe(reason === "viewer change");
+    expect(tray.getRecordings()).toEqual({ pending: 0, rows: [] });
+    expect(store.tray(OTHER, SESSION).occupied()).toBe(false);
+  });
+
   it("drops every tray on local-data clear and another identity's trays on reconcile", () => {
     let identity: { viewerId: string; apiOrigin: string } | null = { viewerId: "viewer-1", apiOrigin: SCOPE.apiOrigin };
     const { store } = storeWithManualSweep({ identity: () => identity });

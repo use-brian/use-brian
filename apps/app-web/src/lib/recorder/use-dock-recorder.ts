@@ -1,6 +1,6 @@
 "use client";
 import { currentOfflineWriteAuthority, sameOfflineWriteAuthority, type OfflineWriteAuthority } from "@/lib/offline/application-write-authority";
-import { InteractionSessionUnavailable } from "./dock-recorder-bridge";
+import { currentVoiceDestination, currentVoiceSessionCreator, InteractionSessionUnavailable } from "./dock-recorder-bridge";
 
 /**
  * Dock live-recording hook — the one recorder instance `FloatingChat` owns
@@ -395,6 +395,7 @@ export function useDockRecorder(opts: {
   };
   /** Short-lane hand-off: upload as a voice clip + auto-send the turn. Return false to surface the send error. */
   sendVoiceClip: (fileId: string) => Promise<boolean>;
+  voiceDestination?: object;
   /** Session id accessor for the voice-clip cache upload (best-effort). */
   getSessionId?: () => string | undefined;
   ensureInteractionSession?: () => Promise<string>;
@@ -417,11 +418,27 @@ export function useDockRecorder(opts: {
   /** Sequential provisional-window upload. */
   streamLiveWindow?: (window: LiveWindow, page: LiveRecordingPage) => Promise<void>;
 }): DockRecorderApi {
-  const { enabled, workspaceId, assistantId, captureNamePrefix, saveProgress, sendVoiceClip, getSessionId, onMeetingCapture, prepareLivePage, prepareCaptureSource, streamLiveWindow } =
+  const { enabled, workspaceId, assistantId, captureNamePrefix, saveProgress, onMeetingCapture, prepareLivePage, prepareCaptureSource, streamLiveWindow } =
     opts;
   const [phase, setPhase] = useState<RecorderPhase>(IDLE);
   const [notice, setNotice] = useState<RecorderNotice | null>(null);
   const captureOwnerRef = useRef<OfflineWriteAuthority | null>(null);
+  const voicePorts = useRef(opts);
+  voicePorts.current = opts;
+  // A visible page can replace the dock (or switch plans) even when both
+  // sessions are still provisional. Pin both the owner and upload session.
+  const pinVoice = useCallback(() => {
+    const destination = currentVoiceDestination(voicePorts.current.voiceDestination);
+    let sessionId = voicePorts.current.getSessionId?.();
+    const current = () => mountedRef.current &&
+      currentVoiceDestination(voicePorts.current.voiceDestination) === destination &&
+      voicePorts.current.getSessionId?.() === sessionId;
+    return { current, get sessionId() { return sessionId; },
+      // Only adopt the exact result of this capture's own creation request.
+      adopt(id: string) { if (id && !sessionId) sessionId = id; },
+    };
+  }, []);
+  const captureVoice = useRef<ReturnType<typeof pinVoice> | null>(null);
   const retryAt = useRef(new Map<string, { at: number; delay: number }>());
   const [storageUnsafe, setStorageUnsafe] = useState(false);
   const volatileSaves = useRef(new Map<string, () => Promise<boolean>>());
@@ -566,7 +583,7 @@ export function useDockRecorder(opts: {
     blob: Blob;
     mime: string;
     durationMs: number;
-  }): Promise<boolean> => {
+  }, owner: OfflineWriteAuthority | null): Promise<boolean> => {
     try {
       requestPersistentStorage();
       const meta = rescueSessionMeta(
@@ -576,7 +593,7 @@ export function useDockRecorder(opts: {
         capture,
         Date.now(),
       );
-      meta.owner = captureOwnerRef.current ?? undefined;
+      meta.owner = owner ?? undefined;
       await spool().createSession(meta);
       await spool().appendChunk(meta.id, 0, capture.blob, capture.durationMs);
       return true;
@@ -612,9 +629,11 @@ export function useDockRecorder(opts: {
       blob: Blob,
       mime: string,
       durationMs: number,
-      recoveredLive?: { pageId?: string; sessionId?: string; liveWindowsDone?: Promise<void>; recoveryId?: string; owner?: OfflineWriteAuthority; assistantId?: string },
+      recoveredLive: { pageId?: string; sessionId?: string; liveWindowsDone?: Promise<void>; recoveryId?: string; owner?: OfflineWriteAuthority; assistantId?: string },
+      voice: ReturnType<typeof pinVoice> | null,
     ): Promise<boolean> => {
-      if (!sameOfflineWriteAuthority(recoveredLive?.owner ?? captureOwnerRef.current, currentOfflineWriteAuthority(workspaceId))) return false;
+      const authorized = () => sameOfflineWriteAuthority(recoveredLive.owner, currentOfflineWriteAuthority(workspaceId));
+      if (!authorized()) return false;
       // Never consult the current capture here: an older save may be queued
       // behind another upload while a different live page is recording.
       const livePageId = recoveredLive?.pageId;
@@ -628,8 +647,11 @@ export function useDockRecorder(opts: {
       const name = captureFileName(captureNamePrefix, new Date(), mime);
       if (lane === "voice") {
         const file = new File([blob], name, { type: mime });
-        const fileId = await uploadVoiceClip(file, getSessionId?.());
-        const sent = fileId ? await sendVoiceClip(fileId) : false;
+        const create = voice?.current() && !voice.sessionId ? currentVoiceSessionCreator() : undefined;
+        if (create && voice) voice.adopt(await create());
+        const fileId = voice?.current() && recoveredLive.owner && authorized()
+          ? await uploadVoiceClip(file, voice.sessionId, recoveredLive.owner, voice.current) : null;
+        const sent = fileId && authorized() && voice?.current() ? await voicePorts.current.sendVoiceClip(fileId) : false;
         if (!sent) setNotice({ kind: "voiceFailed" });
         return sent;
       }
@@ -652,7 +674,7 @@ export function useDockRecorder(opts: {
       setNotice(verdict);
       return safeToDrop;
     },
-    [captureNamePrefix, sendVoiceClip, getSessionId, onMeetingCapture, workspaceId],
+    [captureNamePrefix, onMeetingCapture, workspaceId],
   );
 
   const runEffect = useCallback(
@@ -661,6 +683,7 @@ export function useDockRecorder(opts: {
       switch (effect) {
         case "start-capture":
           captureOwnerRef.current = currentOfflineWriteAuthority(workspaceId);
+          const voice = captureVoice.current = pinVoice();
           void (async () => {
             const attempt = ++armAttemptRef.current;
             try {
@@ -670,6 +693,7 @@ export function useDockRecorder(opts: {
                 try {
                   interactionChatId = await ensureInteractionSessionRef.current?.();
                   if (!interactionChatId) throw new InteractionSessionUnavailable();
+                  voice.adopt(interactionChatId);
                 }
                 catch (error) {
                   setInteractionStatus(error instanceof InteractionSessionUnavailable ? "unavailable" : "gap");
@@ -884,6 +908,8 @@ export function useDockRecorder(opts: {
             }
             const sessionId = eng.spoolSessionId();
             const live = livePageRef.current;
+            const voice = captureVoice.current;
+            const owner = captureOwnerRef.current;
             // Ceiling auto-stop: skip the hand-off entirely — running it
             // would pop the cost-confirm modal MID-CALL, a worse disturb
             // than the stop itself. The capture lands in the spool (the
@@ -898,7 +924,6 @@ export function useDockRecorder(opts: {
               stopInteraction(stopping.then((capture) => capture.liveWindowsDone));
               const capture = await stopping;
               engineRef.current = null;
-              const owner = captureOwnerRef.current;
               const recordingLane = (live && capture.durationMs >= 2_000) || stopLane(capture.durationMs, undefined, capture.mime.startsWith("video/")) === "recording";
               if (sessionId && !skipHandOff && recordingLane) {
                 const authorize = async () => {
@@ -924,7 +949,7 @@ export function useDockRecorder(opts: {
                       // Full-file upload is independent of provisional ASR/notes.
                       // Only window-based fallback needs to await the final window.
                       safeToDrop = await handOff(capture.blob, capture.mime, capture.durationMs,
-                        { ...live, liveWindowsDone: capture.liveWindowsDone, recoveryId: sessionId ?? undefined, owner: owner ?? undefined });
+                        { ...live, liveWindowsDone: capture.liveWindowsDone, recoveryId: sessionId ?? undefined, owner: owner ?? undefined }, voice);
                     }
                   }
                 } catch {
@@ -935,7 +960,7 @@ export function useDockRecorder(opts: {
                   if (safeToDrop) {
                     await dropSpoolSession(sessionId);
                   } else {
-                    if (!sessionId && await rescueCapture(capture)) setNotice({ kind: "kept" });
+                    if (!sessionId && await rescueCapture(capture, owner)) setNotice({ kind: "kept" });
                     setTimeout(() => void refreshRecovery(), LIVE_SESSION_GRACE_MS + 5_000);
                   }
                 }
@@ -970,7 +995,7 @@ export function useDockRecorder(opts: {
           return;
       }
     },
-    [workspaceId, assistantId, handOff, enqueueSave, refreshRecovery, prepareLivePage, prepareCaptureSource, streamLiveWindow],
+    [workspaceId, assistantId, handOff, pinVoice, enqueueSave, refreshRecovery, prepareLivePage, prepareCaptureSource, streamLiveWindow],
   );
 
   const dispatch = useCallback(
@@ -1230,6 +1255,7 @@ export function useDockRecorder(opts: {
     async (sessionId: string) => {
       const meta = recovery.find((s) => s.id === sessionId);
       if (!meta || !sameOfflineWriteAuthority(meta.owner, currentOfflineWriteAuthority(workspaceId))) return;
+      const voice = pinVoice();
       await enqueueSave(sessionId, async () => {
         if (!(await spool().listSessions()).some(row => row.id === sessionId)) return;
         const automatic = meta.autoUpload || (meta.livePageId && meta.elapsedMs >= 2_000)
@@ -1241,14 +1267,14 @@ export function useDockRecorder(opts: {
           assembleSpooledBlob(meta, chunks),
           meta.mime,
           meta.elapsedMs,
-          { pageId: meta.livePageId, sessionId: meta.liveSessionId, recoveryId: meta.id, owner: meta.owner, assistantId: meta.assistantId },
+          { pageId: meta.livePageId, sessionId: meta.liveSessionId, recoveryId: meta.id, owner: meta.owner, assistantId: meta.assistantId }, voice,
         );
         // Same retention contract as a live stop: a cancelled confirm or a
         // failed upload keeps the session so Save can be retried.
         if (safeToDrop) await spool().deleteSession(sessionId);
       });
     },
-    [recovery, handOff, enqueueSave, workspaceId],
+    [recovery, handOff, pinVoice, enqueueSave, workspaceId],
   );
 
   useEffect(() => {

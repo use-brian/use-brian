@@ -91,6 +91,39 @@ describe("[COMP:app-web/conversation-registry] scope isolation and identity", ()
 });
 
 describe("[COMP:app-web/conversation-registry] shared presentations and re-key", () => {
+  it("keeps the selected page owner when an upload creates a session, without merging entries", async () => {
+    const { registry, net } = fixture();
+    const fresh = { provisional: provisionalConversationKey("page", "new") };
+    const page = registry.acquire(SCOPE, fresh);
+    registry.attach(page, "page", { profile: "page" });
+    const occupied = registry.acquire(SCOPE, { sessionId: "occupied" });
+    const move = vi.fn(() => true);
+    expect(page.adoptIdleSession("occupied", "page", move)).toBe(false);
+    expect(move).not.toHaveBeenCalled();
+    expect(page.adoptIdleSession("upload", "page", () => false)).toBe(false);
+    expect(registry.lookup(SCOPE, { sessionId: "upload" })).toBeNull();
+    expect(registry.lookup(SCOPE, { sessionId: "occupied" })).toBe(occupied);
+    expect(page.getSessionId()).toBeNull();
+    expect(page.adoptIdleSession("upload", "other")).toBe(false);
+    expect(page.adoptIdleSession("upload", "page", move)).toBe(true);
+    expect(move).toHaveBeenCalledExactlyOnceWith("upload");
+    expect(page.adoptIdleSession("different", "page")).toBe(false);
+    expect(registry.acquire(SCOPE, fresh)).toBe(page);
+    expect(registry.acquire(SCOPE, { sessionId: "upload" })).toBe(page);
+    expect(page.getSnapshot().identity.sessionId).toBe("upload");
+    expect(net.follows).toHaveLength(0);
+    const sent = page.send({ presentationId: "page", text: "Read", fileIds: ["file"], assistantId: "a",
+      bodyExtras: { appOrigin: "chat", model: "qwen-coding-plan", sessionAudience: "personal" } });
+    await settle();
+    const { body, sse } = net.lastChat();
+    expect(body).toMatchObject({ sessionId: "upload", fileIds: ["file"], model: "qwen-coding-plan", codingPlanViewerId: SCOPE.viewerId });
+    sse.send("session", { sessionId: "upload", turnId: TURN_A });
+    sse.send("user_message_saved", { id: "saved" });
+    sse.send("done", { turnId: TURN_A }); sse.close();
+    expect(await sent).toBe("completed");
+    registry.disposeAll();
+  });
+
   it("attaches two presentations of one session to one controller and one stream", async () => {
     const { registry, net } = fixture();
     const dock = registry.acquire(SCOPE, { sessionId: "s-1" });

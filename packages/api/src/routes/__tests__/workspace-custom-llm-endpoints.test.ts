@@ -18,6 +18,7 @@ const profile = {
   contextWindow: 32768,
   maxOutputTokens: 4096,
   supportsTools: true,
+  supportsVision: false,
   verifiedAt: new Date('2026-08-10T00:00:00Z'),
   createdAt: new Date('2026-08-10T00:00:00Z'),
   updatedAt: new Date('2026-08-10T00:00:00Z'),
@@ -133,6 +134,24 @@ describe('[COMP:api/custom-llm-endpoints] custom endpoint route', () => {
     expect(res.body.tierDefaults[0]).toMatchObject({ tier: 'max', profileId: endpointId })
   })
 
+  it.each([
+    ['https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 400],
+    ['https://dashscope-intl.aliyuncs.com/compatible-mode/v1', 400],
+    ['https://coding-intl.dashscope.aliyuncs.com.example/v1', 400],
+    ['http://coding-intl.dashscope.aliyuncs.com/v1', 400],
+    ['https://coding-intl.dashscope.aliyuncs.com/v1/', 201],
+    ['https://coding.dashscope.aliyuncs.com/v1', 201],
+  ] as const)('checks subscription key destination before probing %s', async (baseUrl, status) => {
+    const { app, probe, endpointStore } = setup()
+    const apiKey = 'sk-sp-fictional'
+    const response = await request(app).post(`/api/workspaces/${workspaceId}/custom-llm-endpoints`)
+      .send({ name: 'Gateway', baseUrl, apiKey, modelId: 'example', contextWindow: 32768, maxOutputTokens: 4096 })
+      .expect(status)
+    expect(probe).toHaveBeenCalledTimes(status === 201 ? 1 : 0)
+    expect(endpointStore.create).toHaveBeenCalledTimes(status === 201 ? 1 : 0)
+    expect(response.text).not.toContain(apiKey)
+  })
+
   it('probes before saving a normalized connection and its first profile', async () => {
     const { app, endpointStore, probe } = setup()
     const res = await request(app)
@@ -150,6 +169,21 @@ describe('[COMP:api/custom-llm-endpoints] custom endpoint route', () => {
       input: expect.objectContaining({ supportsTools: true, baseUrl: 'http://model.example/v1' }),
     }))
     expect(res.body.endpoint.profiles[0].selector).toBe(`custom:${endpointId}`)
+  })
+
+  it('refuses misplaced stored keys before adding or reverifying a profile', async () => {
+    const { app, endpointStore, probe } = setup()
+    const apiKey = 'sk-sp-fictional'
+    const path = `/api/workspaces/${workspaceId}/custom-llm-endpoints/${endpointId}/profiles`
+    const body = { name: 'Max', modelId: 'sol-max', contextWindow: 200000, maxOutputTokens: 32768 }
+    vi.mocked(endpointStore.getEndpointRuntimeSystem).mockResolvedValueOnce({ ...endpoint, apiKey })
+    vi.mocked(endpointStore.getRuntimeSystem).mockResolvedValueOnce({ ...profile, endpointId, baseUrl: endpoint.baseUrl,
+      endpointName: endpoint.name, apiKey, fallbackToDefaultOnFailure: false })
+    for (const req of [request(app).post(path), request(app).patch(`${path}/${profileId}`)]) {
+      const res = await req.send(body).expect(400)
+      expect(res.text).not.toContain(apiKey)
+    }
+    expect(probe).not.toHaveBeenCalled()
   })
 
   it('creates another verified model profile without resending connection auth', async () => {

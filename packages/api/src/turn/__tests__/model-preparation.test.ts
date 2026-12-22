@@ -9,7 +9,7 @@ import {
   executionToolContext
 } from '@use-brian/agent-runtime/security/execution-context.js'
 import type { CurrentAuthorityBoundary } from '@use-brian/agent-runtime/tools/types.js'
-import { MODEL_REGISTRY, MutableProviderAvailability, chatTierDefaults } from '@use-brian/shared/model-registry'
+import { MODEL_REGISTRY, MutableProviderAvailability, QWEN_CODING_PLAN, chatTierDefaults } from '@use-brian/shared/model-registry'
 vi.mock('../../turn/lease.js', async importOriginal => ({ ...await importOriginal<typeof import('../../turn/lease.js')>(),
   takeTurnLease: vi.fn(async () => ({ taken: true, token: 'model-token', turnId: 'a'.repeat(64) })),
   startLeaseHeartbeat: () => () => {}, releaseTurn: vi.fn(async () => true),
@@ -236,6 +236,56 @@ it('[COMP:api/assistant-run-preparation] refuses an actual background endpoint f
   await expect(request()).rejects.toThrow('530')
   expect(managedDispatch).not.toHaveBeenCalled(); expect(background.providerKeySource).toBe('user')
   expect(background.customLlm!.fallback.used).toBe(false)
+})
+
+describe('[COMP:api/assistant-run-preparation] personal Coding Plan', () => {
+  const requestedModel = QWEN_CODING_PLAN.selector
+  it('bills only the attended response as user-key and keeps background and recovery separate', async () => {
+    const f = await fixture(), workspace = vi.fn(async () => null), readLegacy = vi.fn(async () => null)
+    const { createCodingPlan } = await import('../../qwen-coding-plan.js')
+    const fetchFn = vi.fn(async () => textSse())
+    const plan = createCodingPlan({ plan: requestedModel, load: vi.fn(async () => 'sk-sp-fictional'), connected: vi.fn(), save: vi.fn(), remove: vi.fn() }, { fetchFn })
+    const personal = vi.fn(plan.resolve)
+    f.owner.bindModelPreparation(f.invocation, { ...services(), resolveCodingPlan: personal,
+      resolveLegacyByoKey: readLegacy, resolveWorkspaceCustomLlm: workspace })
+    const selected = await f.owner.prepareMainModel({ ...web(), requestedModel })
+    expect(selected).toMatchObject({ model: requestedModel, providerKeySource: 'user', customLlm: null, configuredProviders: undefined })
+    expect(workspace).not.toHaveBeenCalled(); expect(readLegacy).not.toHaveBeenCalled()
+    expect(() => f.owner.checkpointModelSelection()).toThrow('cannot be resumed')
+    expect((await f.owner.prepareBackgroundModel({ configuredDefault: true })).provider).toBe(provider)
+    expect(personal).toHaveBeenCalledExactlyOnceWith({ workspaceId: identity.workspace, userId: identity.user })
+    const recordUsage = vi.fn(async (_row: TurnUsageRow) => {})
+    f.owner.registerUsageBilling({ metadata: { userId: identity.user, actorUserId: identity.user, assistantId: identity.assistant,
+      sessionId: identity.session, modelTier: selected.logicalTier, source: 'included', triggerKey: 'main_response',
+      providerKeySource: selected.providerKeySource }, costPolicy: 'calculate', recordUsage })
+    await runPrepared(f.owner, f.context, { kind: 'sse' })
+    expect(await f.owner.recoverInteractiveReply({ reason: 'failed', pendingAssistantTurns: [], userText: 'hi', channelType: 'web',
+      authorizeDestination: vi.fn(), recordUsage: vi.fn() })).toBeNull()
+    await f.owner.finish()
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    expect(recordUsage).toHaveBeenCalledWith(expect.objectContaining({ model: requestedModel, actualCostUsd: 0, providerKeySource: 'user', outputTokens: 3 }))
+  })
+  it('refuses unsupported media, research and saved resume selections without workspace substitution', async () => {
+    const workspace = vi.fn(async () => null), personal = vi.fn(async () => provider)
+    const deps = { ...services(), resolveCodingPlan: personal, resolveWorkspaceCustomLlm: workspace }
+    const f = await fixture()
+    f.owner.bindModelPreparation(f.invocation, deps)
+    expect((await f.owner.prepareMainModel({ ...web(), requestedModel, hasImage: true })).imageRoute).toBe('refuse')
+    const r = await fixture()
+    r.owner.bindModelPreparation(r.invocation, deps)
+    expect((await r.owner.prepareMainModel({ ...web(), requestedModel, researchMode: true })).refusal).toBe('coding_plan_unavailable')
+    const saved = await fixture()
+    saved.owner.bindModelPreparation({ ...saved.invocation, toolProfile: 'resume' }, deps)
+    await expect(saved.owner.prepareMainModel({ kind: 'resume', selectedCustomModel: requestedModel, fallbackModel: proModel })).rejects.toThrow('cannot be resumed')
+    expect(workspace).not.toHaveBeenCalled()
+    expect(personal).toHaveBeenCalledTimes(1)
+  })
+  it('revalidates the original viewer authority after the key lookup', async () => {
+    let revoked = false
+    const f = await fixture(vi.fn(async () => { if (revoked) throw new Error('revoked') }))
+    f.owner.bindModelPreparation(f.invocation, { ...services(), resolveCodingPlan: async () => { revoked = true; return provider } })
+    await expect(f.owner.prepareMainModel({ ...web(), requestedModel })).rejects.toThrow('revoked')
+  })
 })
 
 it('[COMP:api/assistant-run-preparation] dispatches the exact self-hosted model and records the logical tier', async () => {

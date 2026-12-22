@@ -16,7 +16,7 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { BriefWork } from "@/components/briefs/brief-work";
 import { usePrimaryAssistant } from "@/contexts/primary-assistant";
-import { personalChatHandoffPath, stashChatHandoff } from "@/lib/chat-handoff";
+import { chatHandoffScope, personalChatHandoffPath, stashChatHandoff } from "@/lib/chat-handoff";
 import type { WorkItem } from "@/lib/api/work";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/skeleton";
@@ -68,13 +68,14 @@ export function BriefPane({ workspaceId, ownerKind, ownerId, pageHref }: {
   // Draft-only pickup (project-briefs.md -> "Work"): the task-bound draft is
   // carried in the one-shot handoff, never the URL, and the person sends it.
   // An assistant-executed task opens with its executor; otherwise the primary.
+  const handoffOwner = chatHandoffScope(workspaceId);
   const continueInChat = useCallback((item: WorkItem, draft: string) => {
     const assistantId = item.executor.kind === "assistant" ? item.executor.assistantId : primary.assistantId;
-    if (!assistantId) return;
+    if (!assistantId || !handoffOwner || handoffOwner !== chatHandoffScope(workspaceId)) return;
     const requestId = stashChatHandoff({ workspaceId, assistantId, text: draft, draftOnly: true, ts: Date.now(),
       ...(ownerKind === "project" ? { contextProjectId: ownerId } : {}) });
     if (requestId) router.push(personalChatHandoffPath(workspaceId, assistantId, requestId));
-  }, [primary.assistantId, workspaceId, ownerKind, ownerId, router]);
+  }, [primary.assistantId, workspaceId, ownerKind, ownerId, router, handoffOwner]);
   // Live work beside Direction; an empty or missing Direction is not a gate.
   const work = <BriefWork workspaceId={workspaceId} scope={{ kind: ownerKind, id: ownerId }}
     onContinueInChat={primary.assistantId ? continueInChat : undefined} />;

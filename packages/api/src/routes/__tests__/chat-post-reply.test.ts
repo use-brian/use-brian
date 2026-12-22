@@ -354,6 +354,7 @@ describe('[COMP:api/chat-post-reply] native recovery precedes optional work', ()
     const skillInvocationBuffer = createSkillInvocationBuffer({ sink })
     const scope = {
       permissionContext: {}, pageBoundTurn: false, queryLoopError, recoveryDelivered: false, deliveredSynthesis: undefined,
+      codingPlan: false, assertDeliveryAudience: vi.fn(), writeEvent: vi.fn(),
       pendingAssistantTurns: [{ content: [{ type: 'text', text: answer }], toolResults: [], stopReason: 'end_turn' }],
       skillInvocationBuffer, authority: { execute: vi.fn(async () => { throw denied }) },
       options: { sessionStateStore: {} }, programmatic: false, classifySession: () => ({}),
@@ -391,6 +392,16 @@ describe('[COMP:api/chat-post-reply] native recovery precedes optional work', ()
     expect(scope.skillInvocationBuffer.getInvocations()).toEqual([])
     expect(scope.ownedTurn.admitOriginalLoopInput).toHaveBeenCalledOnce()
     expect(scope.saveClosingReply).toHaveBeenCalledWith('answer', expect.any(Function))
+  })
+  it('checks delivery but never substitutes background inference for an empty personal plan reply', async () => {
+    const { run, scope } = setup('  ')
+    scope.codingPlan = true
+    await run(feedback + synthesis)
+    expect(scope.composeEmptyTurnSynthesis).not.toHaveBeenCalled()
+    expect(scope.recordOverheadUsage).not.toHaveBeenCalled()
+    expect(scope.saveClosingReply).not.toHaveBeenCalled()
+    expect(scope.assertDeliveryAudience).toHaveBeenCalledOnce()
+    expect(scope.writeEvent).toHaveBeenCalledWith('text_delta', expect.objectContaining({ text: expect.stringContaining("couldn't compose") }))
   })
   it('never analyzes a yielded failure or authorizes discarding its picks', async () => {
     const { run, scope } = setup('partial', new Error('provider failed'))

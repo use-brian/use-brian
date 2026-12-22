@@ -45,7 +45,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import Link from "next/link";
 import { PreviewCard } from "@base-ui/react/preview-card";
 import { useAppPopupBoundary } from "@/lib/app-viewport";
-import { stashChatHandoff, personalChatHandoffPath } from "@/lib/chat-handoff";
+import { chatHandoffScope, stashChatHandoff, personalChatHandoffPath } from "@/lib/chat-handoff";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Archive, Brain, ChevronRight, Folder, FolderOpen, LoaderCircle, MessageSquare, MoreHorizontal, Pencil, RefreshCw, SquarePen, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -633,11 +633,16 @@ export function ChatSidebarPanel({ workspaceId }: { workspaceId: string }) {
     }
   }, [base, creatingChat, router, t, workspaceId]);
 
+  const handoffOwner = chatHandoffScope(workspaceId);
+  const launchEpoch = useRef(0);
+  useEffect(() => () => { launchEpoch.current++; }, [workspaceId, handoffOwner]);
   const startPersonalChat = async (projectId: string | null) => {
-    if (creatingChat) return;
+    if (creatingChat || !handoffOwner || handoffOwner !== chatHandoffScope(workspaceId)) return;
+    const epoch = launchEpoch.current;
     setCreatingChat(true);
     try {
       const assistant = pickPrimaryAssistant(await listWorkspaceAssistants(workspaceId, "chat", { contextProjectId: projectId }));
+      if (epoch !== launchEpoch.current || handoffOwner !== chatHandoffScope(workspaceId)) return;
       let href = `${base}?v=personal${projectId ? `&project=${encodeURIComponent(projectId)}` : ""}`;
       if (assistant) {
         const requestId = stashChatHandoff({ workspaceId, assistantId: assistant.id,

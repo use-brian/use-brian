@@ -833,6 +833,11 @@ export function homeAppSessionCacheKey(workspaceId: string, appId: string): stri
   return `home-app-session:${workspaceId}${viewerSuffix()}:${appId}`;
 }
 
+export function codingPlanCacheKey(workspaceId: string, viewerId: string, plan: import("@use-brian/shared/model-registry").PersonalPlanSelector = "qwen-coding-plan"): string {
+  const scope = plan === "aliyun-token-plan" ? "workspace-token-plan" : "coding-plan";
+  return `${scope}:${workspaceId}:${viewerId}:${plan}`;
+}
+
 export function settingsModelsCacheKey(workspaceId: string): string {
   return `settings-models:${workspaceId}${viewerSuffix()}`;
 }

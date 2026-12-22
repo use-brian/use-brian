@@ -18,6 +18,7 @@
 
 import { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
+import { isSubscriptionKey } from '../qwen-plan-credentials.js'
 import type { WorkspaceStore } from '../db/workspace-store.js'
 import type {
   WorkspaceLlmProviderSettingsStore,
@@ -37,7 +38,7 @@ const DEFAULT_PROVIDER: LlmProvider = 'gemini'
 
 const SetBody = z
   .object({
-    apiKey: z.string().min(1).max(512),
+    apiKey: z.string().min(1).max(512).refine(key => !isSubscriptionKey(key), 'Expected a Gemini key'),
   })
   .strict()
 

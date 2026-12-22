@@ -28,6 +28,14 @@
  *     namespaced `gemini:gemini-embedding-001`.
  */
 
+// Explicit personal selector, not a globally routable or PAYG registry alias.
+export const QWEN_CODING_PLAN = { selector: 'qwen-coding-plan', model: 'qwen3.7-plus' } as const
+export const ALIYUN_TOKEN_PLAN = { selector: 'aliyun-token-plan', model: QWEN_CODING_PLAN.model } as const
+export type PersonalPlanSelector = typeof QWEN_CODING_PLAN.selector | typeof ALIYUN_TOKEN_PLAN.selector
+export function isPersonalPlan(model: unknown): model is PersonalPlanSelector {
+  return model === QWEN_CODING_PLAN.selector || model === ALIYUN_TOKEN_PLAN.selector
+}
+
 // ── Types ──────────────────────────────────────────────────────
 
 /** Anchored intelligence/routing class (L4/L5). */

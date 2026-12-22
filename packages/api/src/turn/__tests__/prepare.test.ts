@@ -380,7 +380,7 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
     expect(limited.sends).toHaveLength(2)
     expect(limited.sends[0]).toEqual([initial])
     expect(limited.sends[1]).toMatchObject([{ role: 'user', content: [{
-      type: 'tool_result', name: tool, toolUseId: 'fixture-call', isError: true, content: expect.any(String),
+      type: 'tool_result', name: tool, toolUseId: 'fixture-call', isError: true, content: expect.stringContaining('Retry readChatHistory with {}'),
     }] }])
     expect(JSON.stringify(limited.sends)).not.toContain(earlier.content)
     expect(toolNames(expanded)).toEqual(['readThing'])
@@ -391,6 +391,28 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
       { role: 'user', content: [{ type: 'tool_result', name: tool, toolUseId: 'fixture-call-1',
         content: 'The permitted conversation context and available tools are ready.' }] },
     ])
+  })
+
+  it.each(['query', 'empty', 'history', 'loaded'] as const)('guides discovery using the admitted %s route', async route => {
+    const calls = route === 'loaded' ? ['loadAvailableTools', 'discoverAvailableTools'] : ['discoverAvailableTools']
+    const scripted = capturingProvider(calls, undefined, 'tool_use', calls.map(() => '{"query":"exhibits"}'))
+    const f = await fixture({ lane: 'channel', provider: scripted.provider })
+    const search = buildTool({ ...readToolDefinition('mcp_search', 'search'), acceptsToolCatalog: true,
+      execute: async () => ({ data: { operations: [{ name: 'listExhibits', source: 'connector:museum' }, { name: 'getMemory', source: 'Brian' }] } }) })
+    const roster = async () => ({ tools: new Map([[search.name, search]]), search, activeCapabilities: new Set<string>(), unavailable: [] })
+    const history = vi.fn()
+    await f.owner.prepareRun({ systemPrompt: 'Initial', messages: [{ role: 'user', content: 'Check exhibits.' }],
+      candidateTools: new Map(), contextDiscovery: history, capabilityDiscovery: roster,
+      loadAvailableTools: route !== 'history', loadToolRoster: route === 'query' || route === 'loaded' ? roster : undefined })
+    await f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter' } })
+    const frame = scripted.captured[route === 'loaded' ? 1 : 0]
+    expect(toolNames(frame).includes('loadAvailableTools')).toBe(route === 'query' || route === 'empty')
+    const feedback = JSON.stringify(frame.sends[1])
+    expect(feedback).toContain('For a native Brian tool not yet offered, use readChatHistory with {}')
+    expect(feedback).toContain(route === 'loaded' ? 'For a connector, use mcp_search'
+      : route === 'history' ? 'readChatHistory with {}, then mcp_search'
+      : route === 'empty' ? 'loadAvailableTools with {}, then mcp_search' : 'loadAvailableTools with a query')
+    expect(history).not.toHaveBeenCalled()
   })
 
   it('terminates discovery when a valid web call fails in the discovery frame', async () => {

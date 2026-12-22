@@ -189,7 +189,8 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
                   return
                 }
                 expect(result?.isError).not.toBe(true)
-                const { matches } = JSON.parse(result!.content)
+                const { matches, scope } = JSON.parse(result!.content)
+                expect(scope).toContain(retry ? 'readChatHistory with {}, then mcp_search' : 'loadAvailableTools with a query')
                 expect(matches).not.toHaveProperty('pendingConnectors')
                 expect(matches.operations).toContainEqual({
                   name: operation, source: 'connector:' + archive.id, description: 'List the exhibits on display.',
@@ -197,7 +198,8 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
                 expect(offeredTools).not.toContain('mcp_call')
                 if (retry) {
                   expect(offeredTools).toContain('readChatHistory')
-                  yield* invoke('readChatHistory', {})
+                  expect(options.tools?.find(t => t.name === 'readChatHistory')?.description).toContain('no arguments')
+                  yield* invoke('readChatHistory', { limit: 5 })
                   return
                 }
                 expect(offeredTools).toContain('loadAvailableTools')
@@ -231,6 +233,14 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
                 return
               }
               case 'readChatHistory':
+                if (retry && offeredCalls.length === 2) {
+                  expect(result?.isError).toBe(true)
+                  expect(result?.content).toContain('Retry readChatHistory with {}')
+                  expect(offeredTools).not.toContain('mcp_call')
+                  expect(call).not.toHaveBeenCalled()
+                  yield* invoke('readChatHistory', {})
+                  return
+                }
                 expect(result?.isError).not.toBe(true)
                 expect(result?.content).toContain('permitted conversation context')
                 if (retry) {
@@ -298,7 +308,7 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
         "SELECT published_reply AS reply,stopped FROM native_turn_completions WHERE session_id=$1 AND input_kind='session_message' AND input_ref=$2",
         [session.id, input.id],
       )
-      const expectedTools = retry ? ['discoverAvailableTools', 'readChatHistory', 'mcp_search', 'mcp_call']
+      const expectedTools = retry ? ['discoverAvailableTools', 'readChatHistory', 'readChatHistory', 'mcp_search', 'mcp_call']
         : listingUnavailable ? ['discoverAvailableTools']
         : byTask ? ['loadAvailableTools', 'mcp_call'] : rosterUnavailable ? ['loadAvailableTools', 'readChatHistory']
         : outsideDestination ? ['discoverAvailableTools', 'loadAvailableTools'] : ['discoverAvailableTools', 'loadAvailableTools', 'mcp_call']
@@ -313,8 +323,8 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
           `SELECT metadata->>'name' AS name, metadata->'hasResult' AS has_result, metadata->'isError' AS is_error
            FROM turn_events WHERE session_id=$1 AND kind='tool_call' ORDER BY step_ordinal`, [session.id],
         )
-        expect(rows).toEqual(expectedTools.map(name => ({
-          name, has_result: true, is_error: listingUnavailable || (name === 'mcp_call' && scenario === 'selected connector disabled'),
+        expect(rows).toEqual(expectedTools.map((name, i) => ({
+          name, has_result: true, is_error: (retry && i === 1) || listingUnavailable || (name === 'mcp_call' && scenario === 'selected connector disabled'),
         })))
       })
       if (scenario !== 'recipient unlinked') {

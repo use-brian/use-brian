@@ -33,6 +33,172 @@ async function startTurn(t: ReturnType<typeof setup>, text = "Hello") {
   return { sent, sse, onAccepted, onRejected };
 }
 
+describe("[COMP:app-web/conversation-controller] personal Coding Plan", () => {
+  const bodyExtras = { model: "qwen-coding-plan", appOrigin: "chat", sessionAudience: "personal" } as const;
+  const input = { presentationId: "page-1", text: "Hello", assistantId: "assistant-1", bodyExtras };
+  it.each(["refused", "disconnected", "saved"])("distinguishes session identity from a saved message: %s", async (outcome) => {
+    const t = setup();
+    const onAccepted = vi.fn(), onRejected = vi.fn();
+    const sent = t.controller.send({ ...input, fileIds: ["file"], recordingIds: ["clip"], onAccepted, onRejected });
+    await settle();
+    const { sse } = t.net.lastChat();
+    sse.send("session", { sessionId: "s-1", turnId: TURN_A });
+    await settle();
+    expect(onAccepted).not.toHaveBeenCalled();
+    expect(t.controller.getSessionId()).toBe("s-1");
+    if (outcome !== "disconnected") {
+      if (outcome === "saved") sse.send("user_message_saved", { id: "row" });
+      sse.send("error", { code: "coding_plan_unavailable" });
+      sse.send("done", { turnId: TURN_A });
+    }
+    sse.close();
+    expect(await sent).toBe("failed");
+    expect(onAccepted).toHaveBeenCalledTimes(outcome === "saved" ? 1 : 0);
+    expect(onRejected).toHaveBeenCalledTimes(outcome === "saved" ? 0 : 1);
+    expect(t.state().transcript.messages).toHaveLength(outcome === "saved" ? 1 : 0);
+    expect(t.net.chats).toHaveLength(1);
+    expect(t.net.follows).toHaveLength(0);
+  });
+  it.each(["turn_in_flight", "pending_question_exists", "done", "reset", "turn_stopped"])("never replays or follows an unacknowledged subscription: %s", async (code) => {
+    const t = setup();
+    const onRejected = vi.fn(), onAccepted = vi.fn();
+    const sent = t.controller.send({ ...input, onRejected, onAccepted });
+    await settle();
+    const { sse } = t.net.lastChat();
+    sse.send("session", { sessionId: "s-1", turnId: TURN_A });
+    if (code === "reset") sse.fail();
+    else {
+      if (code !== "done") sse.send("error", { code, approvalId: "approval", question: "Continue?" });
+      sse.send("done", { turnId: TURN_A });
+      sse.close();
+    }
+    expect(await sent).toBe(code === "turn_stopped" ? "stopped" : "failed");
+    expect(onRejected).toHaveBeenCalledOnce();
+    expect(onAccepted).not.toHaveBeenCalled();
+    expect(t.state().transcript.messages).toHaveLength(0);
+    expect(t.net.chats).toHaveLength(1);
+    expect(t.net.follows).toHaveLength(0);
+  });
+  it.each([false, true])("settles a page Stop only against the bound turn (saved: %s)", async saved => {
+    const t = setup();
+    const onRejected = vi.fn(), onAccepted = vi.fn();
+    const stop = deferred<{ stopped: boolean }>();
+    t.net.transport.stopTurn.mockReturnValueOnce(stop.promise);
+    const sent = t.controller.send({ ...input, onRejected, onAccepted });
+    await settle();
+    const { sse } = t.net.lastChat();
+    const stopping = t.controller.stop();
+    sse.send("session", { sessionId: "s-1", turnId: TURN_A });
+    if (saved) sse.send("user_message_saved", { id: "saved" });
+    await settle();
+    expect(t.net.transport.stopTurn).toHaveBeenCalledExactlyOnceWith("s-1", TURN_A);
+    stop.resolve({ stopped: true });
+    expect(await stopping).toBe("stopped");
+    expect(await sent).toBe("stopped");
+    expect(onRejected).toHaveBeenCalledTimes(saved ? 0 : 1);
+    expect(onAccepted).toHaveBeenCalledTimes(saved ? 1 : 0);
+    expect(sse.aborted()).toBe(true);
+    expect(t.net.chats).toHaveLength(1);
+  });
+  it("observes but never repeats a saved Beijing turn after a socket reset", async () => {
+    const t = setup();
+    const onRejected = vi.fn(), onAccepted = vi.fn();
+    const sent = t.controller.send({ ...input, onRejected, onAccepted, bodyExtras: { ...bodyExtras, model: "aliyun-token-plan" } });
+    await settle();
+    const { sse } = t.net.lastChat();
+    sse.send("session", { sessionId: "s-1", turnId: TURN_A });
+    sse.send("user_message_saved", { id: "saved" });
+    await settle();
+    sse.fail();
+    expect(await sent).toBe("disconnected");
+    await settle();
+    expect(t.net.follows).toHaveLength(1);
+    expect(onAccepted).toHaveBeenCalledOnce();
+    expect(onRejected).not.toHaveBeenCalled();
+    expect(t.net.chats).toHaveLength(1);
+    expect(t.state().failedSendAvailable).toBe(false);
+    t.controller.dispose();
+  });
+  it("aborts before navigation when a Beijing draft cannot be adopted", async () => {
+    const t = setup();
+    const onRejected = vi.fn(), adoptComposer = vi.fn(() => false);
+    const sent = t.controller.send({ ...input, onRejected, adoptComposer, bodyExtras: { ...bodyExtras, model: "aliyun-token-plan" } });
+    await settle();
+    const { sse, body } = t.net.lastChat();
+    expect(body).toMatchObject({ model: "aliyun-token-plan", codingPlanViewerId: SCOPE.viewerId });
+    sse.send("session", { sessionId: "occupied", turnId: TURN_A });
+    await settle(); sse.close();
+    expect(await sent).toBe("failed");
+    expect(adoptComposer).toHaveBeenCalledWith("occupied");
+    expect(onRejected).toHaveBeenCalledOnce();
+    expect(t.controller.getSessionId()).toBeNull();
+    expect(t.net.follows).toHaveLength(0);
+  });
+  it("retains an unacknowledged subscription draft on page exit", async () => {
+    const t = setup();
+    const onRejected = vi.fn(), onAccepted = vi.fn();
+    const sent = t.controller.send({ ...input, onRejected, onAccepted });
+    await settle();
+    t.net.lastChat().sse.send("session", { sessionId: "s-1", turnId: TURN_A });
+    t.controller.detach("page-1");
+    await t.clock.advance(1);
+    t.net.lastChat().sse.close();
+    expect(await sent).toBe("stopped");
+    expect(onAccepted).not.toHaveBeenCalled();
+    expect(onRejected).toHaveBeenCalledOnce();
+    expect(t.state().transcript.messages).toHaveLength(0);
+  });
+  it("binds the viewer, survives session adoption, rejects queued input and stops on page exit", async () => {
+    const t = setup();
+    const sent = t.controller.send(input);
+    await settle();
+    const { sse, body } = t.net.lastChat();
+    expect(body).toMatchObject({ ...bodyExtras, codingPlanViewerId: SCOPE.viewerId, workspaceId: SCOPE.workspaceId });
+    sse.send("session", { sessionId: "s-1", turnId: TURN_A });
+    sse.send("user_message_saved", { id: "row-user-1" });
+    await settle();
+    expect(t.controller.queue("late", true)).toBe(false);
+    expect(t.controller.queue("late", false)).toBe(false);
+    t.controller.attach("dock", { profile: "dock" });
+    t.controller.detach("page-1");
+    await t.clock.advance(1);
+    sse.close();
+    expect(await sent).toBe("stopped");
+    expect(t.net.chats).toHaveLength(1);
+  });
+  it("tolerates immediate page reattachment, but ignores provider retry offers", async () => {
+    const t = setup();
+    t.controller.attach("dock", { profile: "dock" });
+    expect(await t.controller.send({ ...input, presentationId: "dock" })).toBe("invalid");
+    const sent = t.controller.send(input);
+    await settle();
+    const { sse } = t.net.lastChat();
+    t.controller.detach("page-1");
+    t.controller.attach("page-1", { profile: "page" });
+    await t.clock.advance(1);
+    sse.send("session", { sessionId: "s-1", turnId: TURN_A });
+    sse.send("user_message_saved", { id: "row-user-1" });
+    sse.send("notice", { code: "provider_retry_available", turnId: TURN_A, sourceMessageId: "row-user-1" });
+    sse.send("reply_complete", { turnId: TURN_A });
+    sse.close();
+    expect(await sent).toBe("completed");
+    expect(t.state().failedSendAvailable).toBe(false);
+    expect(await t.controller.retryFailedSend("page-1")).toBe("invalid");
+  });
+  it("refuses groups, rooms, research, retries, and auto-drain on an ordinary run", async () => {
+    const t = setup();
+    expect(await setup({ room: true }).controller.send(input)).toBe("invalid");
+    expect(await t.controller.send({ ...input, responseGroup: ["a", "b"] })).toBe("invalid");
+    expect(await t.controller.send({ ...input, bodyExtras: { ...bodyExtras, mode: "research" } })).toBe("invalid");
+    expect(await t.controller.send({ ...input, override: { retryOfTurnId: TURN_A } })).toBe("invalid");
+    const { sent, sse } = await startTurn(t);
+    expect(t.controller.queue("late", false, { bodyExtras })).toBe(false);
+    sse.send("done", { turnId: TURN_A }); sse.close();
+    await sent;
+    expect(t.net.chats).toHaveLength(1);
+  });
+});
+
 describe("[COMP:app-web/conversation-controller] paint batching", () => {
   it("keeps commentary in activity and restores the final answer after a bookkeeping tool", async () => {
     const t = setup();

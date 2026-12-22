@@ -1,4 +1,4 @@
-import { publicRuntimeConfig } from "@/lib/runtime-public-config";
+import { pinOfflineWriteSession, type OfflineWriteAuthority } from "@/lib/offline/application-write-authority";
 /**
  * Voice-clip hand-off — the SHORT lane of the live-capture fork
  * (docs/architecture/media/live-capture.md → "The short lane").
@@ -18,23 +18,27 @@ import { publicRuntimeConfig } from "@/lib/runtime-public-config";
  * [COMP:app-web/recorder-engine]
  */
 
-import { authFetch } from "@/lib/auth-fetch";
-
-const API_URL = publicRuntimeConfig().apiUrl ?? "http://localhost:4000";
-
 /**
  * Upload the clip to the chat file cache. Returns the `fileId` to ride the
  * turn body, or `null` on failure (the caller surfaces the send error;
  * nothing was sent).
  */
-export async function uploadVoiceClip(file: File, sessionId?: string): Promise<string | null> {
+export async function uploadVoiceClip(file: File, sessionId: string | undefined,
+  owner: OfflineWriteAuthority, current: () => boolean): Promise<string | null> {
   const formData = new FormData();
   formData.append("files", file);
   if (sessionId) formData.append("sessionId", sessionId);
+  else formData.append("workspaceId", owner.workspaceId);
   try {
-    const res = await authFetch(`${API_URL}/api/files/upload`, { method: "POST", body: formData });
+    const pinned = await pinOfflineWriteSession(owner);
+    if (!current()) return null;
+    const res = await pinned.request("/api/files/upload", {
+      method: "POST", body: formData, signal: AbortSignal.timeout(120_000),
+    });
     if (!res.ok) return null;
-    const data = (await res.json()) as { files?: Array<{ id?: string; error?: string }> };
+    const data = (await res.json()) as { sessionId?: string; files?: Array<{ id?: string; error?: string }> };
+    pinned.assertCurrent();
+    if (!current() || (sessionId && data.sessionId !== sessionId)) return null;
     const first = data.files?.[0];
     return first && !first.error && first.id ? first.id : null;
   } catch {

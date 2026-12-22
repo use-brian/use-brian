@@ -247,6 +247,9 @@ export interface OpenApiEnv {
   // routing and every menu (model-registry plan L12); the base URL is a
   // constant in the provider module, never an env var.
   DASHSCOPE_API_KEY?: string
+  /** Opt in only when Alibaba permits this self-managed interactive use. */
+  QWEN_CODING_PLAN_ENABLED?: boolean
+  ALIYUN_TOKEN_PLAN_ENABLED?: boolean
   // OSS provider preference restored by the standalone entry from
   // ~/.usebrian/config.json. An explicit process environment value wins there.
   USEBRIAN_PREFERRED_PROVIDER?: string

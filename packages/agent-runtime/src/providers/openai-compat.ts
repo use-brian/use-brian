@@ -245,7 +245,7 @@ export function extractCCStreamError(err: unknown): string | null {
  * gemini provider's cap; a single chat-completions event should be tiny. */
 const MAX_SSE_EVENT_BYTES = 8 * 1024 * 1024
 
-async function* sseData(res: Response): AsyncGenerator<string> {
+async function* sseData(res: Response, cfg: CompatConfig, signal?: AbortSignal): AsyncGenerator<string> {
   const reader = res.body!.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
@@ -267,6 +267,11 @@ async function* sseData(res: Response): AsyncGenerator<string> {
         if (payload) yield payload
       }
     }
+    if (cfg.redactDiagnostics && buffer.trim()) throw new Error('Truncated SSE frame')
+  } catch (error) {
+    if (!cfg.redactDiagnostics) throw error
+    signal?.throwIfAborted()
+    throw new Error(`[openai-compat:${cfg.label}] stream read failed`)
   } finally {
     reader.releaseLock()
   }
@@ -284,6 +289,25 @@ type CompatConfig = {
   supportsJsonMode: boolean
   supportsVision: boolean
   includeErrorDetail: boolean
+  redactDiagnostics: boolean | 'quota-only'
+}
+
+/** Keep only the fixed allocation signal required by an authorized workspace backup. */
+function quotaDiagnostic(cfg: { redactDiagnostics: boolean | 'quota-only' }, text: string): string {
+  if (cfg.redactDiagnostics !== 'quota-only') return ''
+  return text.slice(0, 500).match(/\b(?:hour|week|month) allocated quota exceeded\b/i)?.[0] ?? ''
+}
+
+// Transport exceptions (including nested causes) can contain request headers.
+// Keep input-authority failures outside this boundary and preserve cancellation.
+async function compatFetch(cfg: CompatConfig, init: RequestInit): Promise<Response> {
+  try {
+    return await (cfg.fetchFn ?? fetch)(`${cfg.baseURL}/chat/completions`, init)
+  } catch (error) {
+    if (!cfg.redactDiagnostics) throw error
+    init.signal?.throwIfAborted()
+    throw new Error(`[openai-compat:${cfg.label}] request failed`)
+  }
 }
 
 async function* streamCompat(
@@ -354,7 +378,7 @@ async function* streamCompat(
   debugDocumentFlow('openai_wire', { model: recordedModel, messages, wire: ccMessages })
   await assertInputAuthority(options.assertInputAuthority)
   options.signal?.throwIfAborted()
-  const res = await (cfg.fetchFn ?? fetch)(`${cfg.baseURL}/chat/completions`, {
+  const res = await compatFetch(cfg, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -376,8 +400,8 @@ async function* streamCompat(
   // json_schema is one of the first things a smaller endpoint drops; degrading
   // to json_object costs output quality, whereas propagating the 400 would
   // break every extraction call on that deployment.
-  if (res.status === 400 && options.responseSchema && !omitSchema) {
-    const detail = errorDetail.slice(0, 300)
+  if (res.status === 400 && options.responseSchema && !omitSchema && (!cfg.redactDiagnostics || 'response_format' in body)) {
+    const detail = cfg.redactDiagnostics ? '' : errorDetail.slice(0, 300)
     console.warn(
       `[openai-compat:${cfg.label}] endpoint rejected response_format json_schema; retrying with json_object${detail ? `: ${detail}` : ''}`,
     )
@@ -385,7 +409,7 @@ async function* streamCompat(
     return
   }
   if (!res.ok || !res.body) {
-    const detail = errorDetail
+    const detail = cfg.redactDiagnostics ? quotaDiagnostic(cfg, errorDetail) : errorDetail
     const suffix = cfg.includeErrorDetail && detail ? `: ${detail}` : ''
     const err = new Error(`[openai-compat:${cfg.label}] HTTP ${res.status}${suffix}`, {
       cause: detail || undefined,
@@ -412,16 +436,22 @@ async function* streamCompat(
   let sawContent = false
   let frames = 0
 
-  for await (const payload of sseData(res)) {
+  for await (const payload of sseData(res, cfg, options.signal)) {
     frames++
     let event: CCStreamEvent
     try {
       event = JSON.parse(payload) as CCStreamEvent
     } catch {
+      if (cfg.redactDiagnostics) throw new Error(`[openai-compat:${cfg.label}] malformed SSE frame`)
       console.warn(`[openai-compat:${cfg.label}] unparseable SSE payload (${payload.slice(0, 120)}…) — skipped`)
       continue
     }
-    if (event.usage) usage = extractCCUsage(event.usage)
+    if (event.usage) {
+      usage = extractCCUsage(event.usage)
+      if (cfg.redactDiagnostics && !Object.values(usage).every(Number.isFinite)) {
+        throw new Error(`[openai-compat:${cfg.label}] invalid token usage`)
+      }
+    }
     // An error frame used to fall through the `if (!choice) continue` below
     // and vanish: the loop ended, `message_end` went out with stopReason
     // `incomplete` and 0/0 usage, and an upstream FAILURE became
@@ -433,12 +463,12 @@ async function* streamCompat(
     // same redaction contract, upstream wording only in `cause`.
     const upstreamError = extractCCStreamError(event.error)
     if (upstreamError) {
-      const detail = upstreamError.slice(0, 500)
+      const detail = cfg.redactDiagnostics ? quotaDiagnostic(cfg, upstreamError) || 'redacted' : upstreamError.slice(0, 500)
       // Log unconditionally. `includeErrorDetail` redacts what a USER may
       // read, not what an operator may debug; the server log is the one
       // place today's incident had nothing at all.
       console.error(`[openai-compat:${cfg.label}] upstream error frame: ${detail}`)
-      if (!sawContent) {
+      if (!sawContent || (cfg.redactDiagnostics && sawToolCalls)) {
         throw new Error(
           `[openai-compat:${cfg.label}] upstream returned an error mid-stream${cfg.includeErrorDetail ? `: ${detail}` : ''}`,
           { cause: detail },
@@ -450,6 +480,10 @@ async function* streamCompat(
       break
     }
     const choice = event.choices?.[0]
+    if (cfg.redactDiagnostics && event.choices != null && (!Array.isArray(event.choices) || event.choices.length > 1 ||
+      (event.choices.length === 1 && (!choice || finishReason)))) {
+      throw new Error(`[openai-compat:${cfg.label}] unexpected stream choice`)
+    }
     if (!choice) continue
     if (choice.finish_reason) finishReason = choice.finish_reason
     const delta = choice.delta
@@ -466,10 +500,21 @@ async function* streamCompat(
       sawToolCalls = true
       sawContent = true
       let call = openCalls.get(tc.index)
+      // DashScope uses id: '' for argument-only continuations. An empty
+      // placeholder does not replace the ID or claim it in another slot.
+      const fragmentId = tc.id === '' && call ? undefined : tc.id
+      // A second header in the same slot must not be folded into a valid
+      // first call, nor may arguments from an unnamed slot join the probe.
+      if (cfg.redactDiagnostics && (!Number.isSafeInteger(tc.index) || tc.index < 0 ||
+        (fragmentId != null && (typeof fragmentId !== 'string' || !fragmentId || (call && fragmentId !== call.id))) ||
+        (tc.function?.name != null && (typeof tc.function.name !== 'string' || (call?.started && tc.function.name))) ||
+        (tc.function?.arguments != null && typeof tc.function.arguments !== 'string'))) {
+        throw new Error(`[openai-compat:${cfg.label}] invalid tool call fragment`)
+      }
       // Some endpoints supply the ID after the first fragment. Keep our
       // original pairing stable and reject an ID claimed by two stream slots.
-      const id = tc.id ?? call?.id ?? `call_${tc.index}`
-      if (!call || tc.id !== undefined) {
+      const id = fragmentId ?? call?.id ?? `call_${tc.index}`
+      if (!call || fragmentId != null) {
         const previousIndex = callIndexById.get(id)
         if (previousIndex !== undefined && previousIndex !== tc.index) {
           throw new Error(`[openai-compat:${cfg.label}] duplicate tool call ID`)
@@ -499,11 +544,18 @@ async function* streamCompat(
   if (!sawContent) {
     console.warn(
       `[openai-compat:${cfg.label}] stream produced no content: ${frames} SSE frame(s), ` +
-      `finish_reason=${finishReason ?? 'none'}, usage=${usage.inputTokens}/${usage.outputTokens}` +
+      `finish_reason=${cfg.redactDiagnostics ? 'redacted' : finishReason ?? 'none'}, usage=${usage.inputTokens}/${usage.outputTokens}` +
       `${finishReason || usage.inputTokens > 0 ? '' : ' — endpoint closed the stream without completing it'}`,
     )
   }
 
+  // Never synthesize a complete tool call (including a verification probe)
+  // from a subscription stream that was cut off mid-call.
+  if (cfg.redactDiagnostics) options.signal?.throwIfAborted()
+  if (cfg.redactDiagnostics && sawToolCalls && ((finishReason !== 'tool_calls' && finishReason !== 'stop') ||
+    [...openCalls.values()].some(call => !call.started))) {
+    throw new Error(`[openai-compat:${cfg.label}] incomplete tool call`)
+  }
   for (const call of openCalls.values()) {
     if (call.started) yield { type: 'tool_use_end', id: call.id }
   }
@@ -533,6 +585,8 @@ export type OpenAICompatProviderOptions = {
   supportsVision?: boolean
   /** Keep upstream response text out of user-facing errors for custom endpoints. */
   includeErrorDetail?: boolean
+  /** Personal credentials: upstreams may reflect secrets into logs and error causes. */
+  redactDiagnostics?: boolean | 'quota-only'
 }
 
 export function createOpenAICompatProvider(options: OpenAICompatProviderOptions): LLMProvider {
@@ -549,6 +603,7 @@ export function createOpenAICompatProvider(options: OpenAICompatProviderOptions)
     supportsJsonMode: options.supportsJsonMode ?? true,
     supportsVision: options.supportsVision ?? true,
     includeErrorDetail: options.includeErrorDetail ?? true,
+    redactDiagnostics: options.redactDiagnostics ?? false,
   }
 
   const resolveWireModel = (model: string) => options.wireModel ?? aliases[model] ?? model

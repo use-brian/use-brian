@@ -6,6 +6,8 @@ import { useChatHandoff } from '@/lib/use-chat-handoff'
 import { stashChatHandoff, takeChatHandoff, CHAT_HANDOFF_EVENT, CHAT_HANDOFF_TTL_MS, type PendingChatHandoff } from '@/lib/chat-handoff'
 import { readChatDrafts, writeChatDrafts } from '@/lib/chat-draft-recovery'
 import { readFileSync } from 'node:fs'
+const viewer = vi.hoisted(() => ({ id: 'person' }))
+vi.mock('@/lib/user', () => ({ getUserInfo: () => viewer }))
 let root:Root,host:HTMLDivElement
 const sends=vi.fn(),prepare=vi.fn(),prefill=vi.fn(),validate=vi.fn()
 let unblock:()=>void
@@ -24,7 +26,7 @@ const launch=(requestId=crypto.randomUUID(),text='Fixture question')=>stashChatH
 const settle=async()=>{await act(async()=>{await new Promise(resolve=>setTimeout(resolve,0))})}
 beforeEach(()=>{
   (globalThis as {IS_REACT_ACT_ENVIRONMENT?:boolean}).IS_REACT_ACT_ENVIRONMENT=true
-  sessionStorage.clear();takeChatHandoff('workspace',Date.now());vi.clearAllMocks();validate.mockResolvedValue(true)
+  viewer.id='person';sessionStorage.clear();takeChatHandoff('workspace',Date.now());vi.clearAllMocks();validate.mockResolvedValue(true)
   host=document.createElement('div');document.body.append(host);root=createRoot(host)
 })
 afterEach(()=>{act(()=>root.unmount());host.remove()})
@@ -50,10 +52,28 @@ describe('[COMP:app-web/chat-handoff] repeated search launches',()=>{
     act(()=>root.render(<Consumer blocked/>));act(()=>launch('waiting'));await settle();expect(prepare).not.toHaveBeenCalled();expect(sends).not.toHaveBeenCalled()
     act(()=>unblock());await settle();await settle();expect(sends).toHaveBeenCalledTimes(1)
   })
+  it.each(['blocked','validating'] as const)('discards an earlier viewer’s %s handoff before send or prefill',async phase=>{
+    let finish!: (value:boolean)=>void
+    if(phase==='validating')validate.mockReturnValueOnce(new Promise<boolean>(resolve=>{finish=resolve}))
+    act(()=>root.render(<Consumer blocked={phase==='blocked'}/>));act(()=>launch('private'));await settle()
+    viewer.id='other'
+    if(phase==='blocked')act(()=>unblock());else finish(true)
+    await settle();await settle()
+    expect(sends).not.toHaveBeenCalled();expect(prefill).not.toHaveBeenCalled()
+    if(phase==='blocked')expect(prepare).not.toHaveBeenCalled()
+  })
   it('rejects expired and other-workspace payloads',async()=>{
     stashChatHandoff({workspaceId:'workspace',assistantId:'assistant',text:'Expired',ts:Date.now()-CHAT_HANDOFF_TTL_MS})
     act(()=>root.render(<Consumer/>));await settle();expect(sends).not.toHaveBeenCalled()
     act(()=>stashChatHandoff({workspaceId:'other',assistantId:'assistant',text:'Other private prompt',ts:Date.now()}));await settle();expect(prepare).not.toHaveBeenCalled()
+  })
+  it('retires recipient validation when local data is cleared',async()=>{
+    let resolve!:(accessible:boolean)=>void
+    validate.mockReturnValueOnce(new Promise<boolean>(done=>{resolve=done}))
+    act(()=>root.render(<Consumer/>));act(()=>launch('sign-out'));await settle()
+    expect(validate).toHaveBeenCalledOnce()
+    await act(async()=>{window.dispatchEvent(new Event('brian:local-data-cleared'));resolve(true)})
+    expect(sends).not.toHaveBeenCalled();expect(prefill).not.toHaveBeenCalled()
   })
   it('keeps prior composer text and uploaded references scoped to its user and original room',()=>{
     const draft={id:'draft',text:'Prior unsent text',sessionId:'old-room',assistantId:'assistant',view:'workspace' as const,attachments:[{localId:'chip',fileId:'file',fileName:'fixture.txt',mimeType:'text/plain',sizeBytes:5,status:'done' as const,previewUrl:'blob:expired'}],recordings:[],researchMode:true}

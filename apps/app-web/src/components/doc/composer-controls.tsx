@@ -94,8 +94,9 @@ type Props = {
   meteredSelectedKey?: string | null;
   /** Pick a metered entry (key) or clear back to curated (null). */
   onMeteredSelect?: (key: string | null) => void;
-  /** Workspace-owned OpenAI-compatible endpoints. */
-  customOptions?: Array<{ key: string; label: string; sublabel: string }>;
+  /** Host-specific connections, separate from the global tier preference. */
+  customGroupLabel?: string;
+  customOptions?: Array<{ key: string; label: string; sublabel: string; available?: boolean }>;
   customSelectedKey?: string | null;
   onCustomSelect?: (key: string | null) => void;
   /** Opt-in Page comment presentation: 44px targets below md, compact desktop. */
@@ -119,6 +120,7 @@ export function ComposerControls({
   meteredSelectedKey,
   onMeteredSelect,
   customOptions,
+  customGroupLabel,
   customSelectedKey,
   onCustomSelect,
   phoneTargets = false,
@@ -189,7 +191,7 @@ export function ComposerControls({
         >
           <span className={cn("font-medium", phoneTargets && "min-w-0 truncate md:overflow-visible md:text-clip")}>
             {customSelectedKey
-              ? customOptions?.find((o) => o.key === customSelectedKey)?.label ?? t.modelCustomGroup
+              ? customOptions?.find((o) => o.key === customSelectedKey)?.label ?? customGroupLabel ?? t.modelCustomGroup
               : meteredSelectedKey
               ? meteredOptions?.find((o) => o.key === meteredSelectedKey)?.label ?? t.modelMeteredGroup
               : model === "pro" ? t.modelPro : model === "max" ? t.modelMax : t.modelStandard}
@@ -217,10 +219,10 @@ export function ComposerControls({
           {customOptions && customOptions.length > 0 ? (
             <>
               <div className="mt-1 border-t border-border/60 px-2 pb-0.5 pt-1.5 text-[10.5px] font-medium uppercase tracking-wide text-muted-foreground">
-                {t.modelCustomGroup}
+                {customGroupLabel ?? t.modelCustomGroup}
               </div>
               {customOptions.map((o) => (
-                <SelectItem key={o.key} value={`custom:${o.key}`}>
+                <SelectItem key={o.key} value={`custom:${o.key}`} disabled={o.available === false}>
                   <div className="flex flex-col gap-0.5 py-0.5">
                     <span className="text-sm font-medium">{o.label}</span>
                     <span className="text-[11px] text-muted-foreground">{o.sublabel}</span>
