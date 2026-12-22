@@ -16,8 +16,6 @@
 
 Both products issue `sk-sp-` keys. Choose the product that issued the key; Brian does not try other endpoints. Mainland **Coding Plan** is a third product, not the Beijing **Token Plan**. Never put a personal key in `DASHSCOPE_API_KEY`, another deployment provider, a workspace connection, or a shared team seat. Keep credentials and request bodies out of reverse-proxy logs.
 
-Deployment providers, rotated credentials and workspace Gemini settings accept keys regardless of prefix. The configured provider authenticates the key; the prefix does not change the destination. Workspace custom endpoints, including quota backups, are independent of both plan flags. Brian sends the supplied key to the configured URL during verification without checking the provider against the key prefix. Verify the destination and your permission to use the key for the workspace before saving. A quota backup needs a different key.
-
 ## Connect and use
 
 In **Settings → Models → Providers**, paste the authorized API key into the matching product and region’s password field and choose **Save**. Brian immediately shows **Verifying…** and sends a short streaming tool-call test to that product. This can consume allowance. The status changes to **Connected** only after verification and encrypted storage succeed. A failed replacement leaves the old connection intact. Status reads return only availability and connection state, not remaining quota. Disconnect removes the saved key, not the provider subscription. Stop active turns before disconnecting or disabling a flag. Turning a flag off does not erase credentials; revoke compromised keys with Alibaba Cloud. After portable restore, reconnect on the new installation.
