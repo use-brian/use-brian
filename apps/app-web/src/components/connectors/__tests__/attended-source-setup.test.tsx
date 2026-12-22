@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AttendedSourceSetup } from '../attended-source-setup';
+import { AttendedSourceSetup, SignedConnectorTools } from '../attended-source-setup';
 import { I18nProvider } from '@/lib/i18n/client';
 import { type Dictionary, en } from '@/lib/i18n/dictionaries/en';
 import { ja } from '@/lib/i18n/dictionaries/ja';
@@ -145,4 +145,34 @@ describe('[COMP:app-web/attended-source-setup] canonical owner setup', () => {
  });
  it('revokes an abandoned pending setup before allowing a new review',async()=>{await render();await reviewed();await click(t.revoke);expect(commands().at(-1)).toEqual({kind:'connector.source.revoke',profileId:'profile-fixture'});expect(host.textContent).toContain(t.revoked);});
  it('drops reviews when switching instances',async()=>{await render();await reviewed();await render(en,'en','other-instance');expect(host.textContent).not.toContain('review-fixture');expect([...host.querySelectorAll('button')].some(button=>button.textContent===t.apply)).toBe(false);});
+});
+
+describe('[COMP:app-web/attended-source-setup] signed workspace catalog', () => {
+ async function showTools() {
+  await act(async () => root.render(<I18nProvider locale="en" dict={en}><SignedConnectorTools instanceId="instance-fixture" /></I18nProvider>));
+ }
+ it('links to the reviewed assistant rather than the first one, without probing tools', async () => {
+  directory.push(second);
+  mocks.source = {id:'profile', connectorInstanceId:'instance-fixture', status:'qualified', attendedProfile:'attended_governed_read_v1', setupAssistantId:second.id};
+  await showTools();
+  const link = host.querySelector('a')!;
+  expect(link.textContent).toContain(second.name);
+  expect(link.getAttribute('href')).toBe('/w/workspace-fixture/studio/assistants?assistant=assistant-other&tab=tools&subTab=connectors&connectorInstanceId=instance-fixture');
+  expect(host.textContent).not.toContain(en.connectorToolList.noTools);
+  expect(mocks.fetch.mock.calls.every(([url]) => url.includes('/management?'))).toBe(true);
+ });
+ it('lets a member choose explicitly without reading owner setup', async () => {
+  directory.push(second);
+  mocks.viewer.role = 'admin';
+  await showTools();
+  expect(host.querySelector('a')).toBeNull();
+  await selectAssistant(second.name);
+  expect(host.querySelector('a')?.textContent).toContain(second.name);
+  expect(mocks.fetch).not.toHaveBeenCalled();
+ });
+ it('does not infer approval from a revoked review', async () => {
+  mocks.source = {id:'profile', connectorInstanceId:'instance-fixture', status:'revoked', attendedProfile:'attended_governed_read_v1', setupAssistantId:directory[0].id};
+  await showTools();
+  expect(host.querySelector('a')).toBeNull();
+ });
 });

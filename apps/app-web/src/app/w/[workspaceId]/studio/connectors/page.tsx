@@ -3,7 +3,7 @@
 
 import { usePrimaryAssistant } from "@/contexts/primary-assistant";
 import { useOptionalWorkspaceContext } from "@/lib/workspace-context";
-import { AttendedSourceSetup } from "@/components/connectors/attended-source-setup";
+import { AttendedSourceSetup, SignedConnectorTools } from "@/components/connectors/attended-source-setup";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Studio -> Connectors (app-web) — the master-detail connectors surface.
@@ -1346,6 +1346,7 @@ function ConnectorsList() {
     policies: Record<string, ToolPolicy>;
     tools: WorkspaceToolCatalogItem[];
     signedDiscovery?: boolean;
+    denied?: boolean;
     loading: boolean;
     error: boolean;
   }>>({});
@@ -1476,7 +1477,14 @@ function ConnectorsList() {
       const res = await authFetch(
         `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/connectors/${instanceId}/tool-policies`,
       );
-      if (!res.ok) throw new Error("Failed to load workspace connector tools");
+      if (!res.ok) {
+        if (catalogRequests.current.get(instanceId) !== request) return;
+        setWsToolPolicies(prev => ({
+          ...prev,
+          [instanceId]: { policies: {}, tools: [], loading: false, error: true, denied: res.status === 403 },
+        }));
+        return;
+      }
       const map: Record<string, ToolPolicy> = {};
       const data = (await res.json()) as {
         policies?: Array<{ toolName: string; policy: ToolPolicy }>;
@@ -1484,6 +1492,7 @@ function ConnectorsList() {
         signedDiscovery?: boolean;
       };
       if (catalogRequests.current.get(instanceId) !== request) return;
+      if (!Array.isArray(data.tools) && !data.signedDiscovery) throw new Error("Tool list unavailable");
       for (const p of data.policies ?? []) map[p.toolName] = p.policy;
       setWsToolPolicies((prev) => ({
         ...prev,
@@ -4275,10 +4284,10 @@ function ConnectorsList() {
                       <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                         {tc.wsToolPolicyTitle}
                       </div>
-                      <p className="text-[11px] text-muted-foreground">{tc.wsToolPolicyDesc}</p>
-                      {polEntry?.signedDiscovery ? <p className="text-sm">{t.attendedSourceSetup.signedTools}</p> : polEntry?.error ? (
+                      {!polEntry?.signedDiscovery && <p className="text-[11px] text-muted-foreground">{tc.wsToolPolicyDesc}</p>}
+                      {polEntry?.signedDiscovery ? <SignedConnectorTools key={iid} instanceId={iid} /> : polEntry?.error ? (
                         <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-xs text-destructive">
-                          <p>{tc.wsToolLoadError}</p>
+                          <p>{polEntry.denied ? t.attendedSourceSetup.toolsDenied : tc.wsToolLoadError}</p>
                           <button
                             type="button"
                             onClick={() => loadWsToolPolicies(iid)}
@@ -4290,7 +4299,7 @@ function ConnectorsList() {
                       ) : (
                         <ConnectorToolList
                           connectorId={sel.id}
-                          loading={polEntry?.loading}
+                          loading={!polEntry || polEntry.loading}
                           tools={toolItems}
                           onPolicyChange={(toolName, policy) =>
                             handleWsToolPolicy(
@@ -5596,11 +5605,11 @@ function ConnectorsList() {
       </div>
 
       {/* Link to assistant-level permissions */}
-      {activeAssistantId && (
+      {activeAssistantId && !wsToolPolicies[sel?.connectorInstanceId ?? ""]?.signedDiscovery && (
         <div className="text-[13px] text-muted-foreground">
           {tc.perAssistantPermsPrefix}{" "}
           <Link
-            href={`/w/${workspaceId}/studio/assistants?assistant=${activeAssistantId}&tab=connectors`}
+            href={`/w/${workspaceId}/studio/assistants?assistant=${encodeURIComponent(activeAssistantId)}&tab=tools&subTab=connectors`}
             className="text-primary hover:underline font-medium"
           >
             {tc.assistantConnectorsTab}

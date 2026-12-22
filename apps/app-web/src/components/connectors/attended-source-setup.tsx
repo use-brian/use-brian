@@ -1,6 +1,8 @@
 "use client";
 
 /** Owner-reviewed shared source setup. [COMP:app-web/attended-source-setup] */
+import Link from 'next/link';
+import { format } from '@/lib/i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ApplicationManagementCommand, ApplicationManagementResult, AttendedConnectorSetupInput } from '@use-brian/shared';
 import { useWorkspaceContext } from '@/lib/workspace-context';
@@ -28,10 +30,34 @@ export function AttendedSourceSetup(props: SetupCallbacks) {
   const { workspaceId, me, role } = useWorkspaceContext();
   const t = useT().attendedSourceSetup;
   if (role !== 'owner') return <p className="text-sm text-muted-foreground">{t.ownerOnly}</p>;
-  return <AssistantSelection key={`${workspaceId}:${me.id}:${instanceId}:${role}`} workspaceId={workspaceId} viewerId={me.id} {...props} />;
+  const changed = () => {
+    invalidateSurfaceCache(`${applicationManagementCacheKey(workspaceId, me.id)}:connector:${instanceId}:hint`);
+    props.onSourceChanged();
+  };
+  return <AssistantSelection key={`${workspaceId}:${me.id}:${instanceId}:${role}`} workspaceId={workspaceId} viewerId={me.id} {...props} onSourceChanged={changed} />;
 }
 
 type SetupProps = SetupCallbacks & { workspaceId: string; viewerId: string };
+
+function AssistantPicker({ label, options, value, locked, onChange }: {
+  label: string;
+  options: { id: string; name: string; placementDepartmentName?: string | null }[];
+  value: string | null;
+  locked?: boolean;
+  onChange: (id: string) => void;
+}) {
+  const t = useT().attendedSourceSetup;
+  return <Select items={options.map(item => ({ value: item.id, label: item.name }))}
+    disabled={locked || !options.length} value={value}
+    onValueChange={id => { if (id && !locked) onChange(id); }}>
+    <SelectTrigger aria-label={label} className="w-full min-w-0 max-sm:min-h-11">
+      <SelectValue placeholder={t.chooseAssistant} className="min-w-0 truncate" />
+    </SelectTrigger>
+    <SelectContent>{options.map(item => <SelectItem key={item.id} value={item.id}>
+      <span className="min-w-0 truncate">{item.name}{item.placementDepartmentName ? ' · ' + item.placementDepartmentName : ''}</span>
+    </SelectItem>)}</SelectContent>
+  </Select>;
+}
 
 function AssistantSelection(props: SetupProps) {
   const t = useT().attendedSourceSetup;
@@ -42,16 +68,7 @@ function AssistantSelection(props: SetupProps) {
   function picker(locked: boolean) {
     return <div className="min-w-0 space-y-1">
       <p className="font-medium">{t.assistant}</p>
-      <Select items={options.map(item => ({ value: item.id, label: item.name }))}
-        disabled={locked || !options.length} value={selected?.id ?? null}
-        onValueChange={id => { if (id && !locked) setChoice(id); }}>
-        <SelectTrigger aria-label={t.assistant} className="w-full min-w-0">
-          <SelectValue placeholder={t.chooseAssistant} className="min-w-0 truncate" />
-        </SelectTrigger>
-        <SelectContent>{options.map(item => <SelectItem key={item.id} value={item.id}>
-          <span className="min-w-0 truncate">{item.name}{item.placementDepartmentName ? ' · ' + item.placementDepartmentName : ''}</span>
-        </SelectItem>)}</SelectContent>
-      </Select>
+      <AssistantPicker label={t.assistant} options={options} value={selected?.id ?? null} locked={locked} onChange={setChoice} />
       {selected && <code className="block select-all break-all text-xs text-muted-foreground">{selected.id}</code>}
       <p className="text-xs text-muted-foreground">{t.assistantHint}</p>
     </div>;
@@ -222,4 +239,52 @@ function OwnerSetup({ workspaceId, viewerId, instanceId, onCredentialsSaved, onS
       {activeProfileId && (review || source?.status !== 'revoked') && <Button className="max-sm:min-h-11" variant="outline" disabled={blocked} onClick={() => void revoke()}>{t.revoke}</Button>}
     </>}
   </section>;
+}
+
+/** Navigation only. The assistant route rechecks source access for this viewer. */
+export function SignedConnectorTools({ instanceId }: { instanceId: string }) {
+  const { workspaceId, me, role } = useWorkspaceContext();
+  const t = useT().attendedSourceSetup;
+  const { assistants, error, refresh } = useAssistantsData(workspaceId);
+  const options = (assistants ?? []).filter(item => item.workspaceId === workspaceId);
+  const [choice, setChoice] = useState<string | null>(null);
+  // Only the reviewing owner may have a setup hint. Never use the primary
+  // assistant as the target when a review is unavailable or ambiguous.
+  const key = role === 'owner' ? `${applicationManagementCacheKey(workspaceId, me.id)}:connector:${instanceId}:hint` : null;
+  const resource = useCachedResource(key, () =>
+    fetchApplicationManagement(workspaceId, me.id, undefined, undefined, instanceId),
+    { expiresInMs: projectionRemainingMs });
+  const data = useProtectedProjection(key, resource.data, () => setChoice(null), resource.refresh);
+  useEffect(() => {
+    const reset = (event: Event) => {
+      const target = (event as CustomEvent<{ workspaceId?: string }>).detail?.workspaceId;
+      if (target && target !== workspaceId) return;
+      setChoice(null);
+      if (key) invalidateSurfaceCache(key);
+    };
+    window.addEventListener(WORKSPACE_IDENTITY_REFRESH_EVENT, reset);
+    window.addEventListener(ORGANIZATION_CHANGED_EVENT, reset);
+    return () => {
+      window.removeEventListener(WORKSPACE_IDENTITY_REFRESH_EVENT, reset);
+      window.removeEventListener(ORGANIZATION_CHANGED_EVENT, reset);
+    };
+  }, [key, workspaceId]);
+  const live = data?.sources.items.filter(item => item.connectorInstanceId === instanceId && item.status !== 'revoked') ?? [];
+  const source = live.length === 1 ? live[0] : null;
+  const configured = source?.status === 'qualified' && source.attendedProfile?.startsWith('attended_governed_')
+    ? options.find(item => item.id === source.setupAssistantId) : undefined;
+  const selected = configured ?? options.find(item => item.id === choice);
+  const query = selected && new URLSearchParams({
+    assistant: selected.id, tab: 'tools', subTab: 'connectors', connectorInstanceId: instanceId,
+  });
+  return <div className="min-w-0 space-y-2 text-sm">
+    <p>{t.signedTools}</p>
+    {!configured && (error || (assistants && !options.length)
+      ? <><p role="status">{t.unavailable}</p><Button variant="outline" className="max-sm:min-h-11" onClick={() => void refresh()}>{t.refresh}</Button></>
+      : <AssistantPicker label={t.chooseAssistant} options={options} value={selected?.id ?? null} onChange={setChoice} />)}
+    {selected && <Link href={`/w/${encodeURIComponent(workspaceId)}/studio/assistants?${query}`}
+      className="inline-flex min-h-11 max-w-full items-center rounded-md border border-border px-3 font-medium hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring sm:min-h-9">
+      <span className="break-words">{format(t.viewTools, { assistant: selected.name })}</span>
+    </Link>}
+  </div>;
 }

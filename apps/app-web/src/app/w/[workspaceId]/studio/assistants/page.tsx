@@ -130,8 +130,9 @@ function StudioAssistants() {
 
   // Selection: requested id if it resolves, else the first assistant.
   const requestedId = searchParams.get("assistant");
+  const missingTarget = !!searchParams.get("connectorInstanceId") && !assistants.some(a => a.id === requestedId);
   const selectedId =
-    assistants.length > 0
+    !missingTarget && assistants.length > 0
       ? (assistants.find((a) => a.id === requestedId)?.id ?? assistants[0].id)
       : null;
 
@@ -202,6 +203,10 @@ function StudioAssistants() {
             ref={detailRef}
             className={cn("flex-1 min-w-0", !detailOpen && "max-md:hidden")}
           >
+            {missingTarget && <div role="status" className="space-y-2 text-sm text-muted-foreground">
+              <p>{t.attendedSourceSetup.connectionUnavailable}</p>
+              <BackButton className="min-h-8 max-sm:min-h-11 md:hidden" label={t.studioPage.assistants.backToList} onClick={() => setDetailOpen(false)} />
+            </div>}
             {selectedId && (
               <>
                 <div className="mb-3 md:hidden">
