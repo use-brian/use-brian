@@ -717,7 +717,7 @@ describe('[COMP:api/slack-route] resolveSlackSender', () => {
         resolveByEmail: resolveByEmail as never,
       },
     })
-    expect(out).toEqual({ userId: 'u_gmail', isIdentified: true, viaLink: true })
+    expect(out).toEqual({ userId: 'u_gmail', isIdentified: true, link: { userId: 'u_gmail', assistantId: null } })
     expect(ensureMember).toHaveBeenCalledWith('asst_1', 'u_gmail')
     expect(resolveByEmail).not.toHaveBeenCalled()
   })
@@ -735,7 +735,7 @@ describe('[COMP:api/slack-route] resolveSlackSender', () => {
         resolveByEmail: resolveByEmail as never,
       },
     })
-    expect(out).toEqual({ userId: 'u_company_email', isIdentified: true, viaLink: false })
+    expect(out).toEqual({ userId: 'u_company_email', isIdentified: true })
     expect(resolveByEmail).toHaveBeenCalledTimes(1)
   })
 
@@ -748,7 +748,7 @@ describe('[COMP:api/slack-route] resolveSlackSender', () => {
       deps: { resolveByEmail: resolveByEmail as never, ensureMember: vi.fn(async () => undefined) },
     })
     expect(out?.userId).toBe('u_company_email')
-    expect(out?.viaLink).toBe(false)
+    expect(out?.link).toBeUndefined()
   })
 
   it('a failing link lookup degrades to the email path, never to a dropped turn', async () => {
@@ -765,7 +765,7 @@ describe('[COMP:api/slack-route] resolveSlackSender', () => {
   it('retains a successfully resolved shadow as the actual actor', async () => {
     const out = await resolveSlackSender({ ...base, channelUserStore: {} as never,
       deps: { resolveByEmail: vi.fn(async () => ({ user: { id: 'shadow-actor' }, isIdentified: false })) as never } })
-    expect(out).toEqual({ userId: 'shadow-actor', isIdentified: false, viaLink: false })
+    expect(out).toEqual({ userId: 'shadow-actor', isIdentified: false })
   })
 
   it('returns no execution identity when both identity lookup paths fail', async () => {

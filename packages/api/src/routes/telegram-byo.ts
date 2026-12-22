@@ -92,6 +92,7 @@ import { isDeliveryAudienceUnverifiedError } from '../context-scope/delivery-aut
 import { AuthorityChangedError, isAuthorityChangedError } from '../context-scope/authority-lease.js'
 import { deliveryAudienceFailureKind, deliveryFailureAnalytics } from '../context-scope/delivery-failure.js'
 import { cacheInboundImage } from './channel-file-cache.js'
+import { channelAddress } from './channel-session.js'
 import { mediaByteLimit, type ChatArchiveLiveMedia } from '../chat-archive/live-media.js'
 import { archiveUnroutedInbound, resolveChatArchiveInstanceId } from '../chat-archive/live-writer.js'
 import { archiveProviderMessageId } from '../chat-archive/normalize.js'
@@ -1271,7 +1272,7 @@ export function telegramByoRoutes(options: TelegramByoRouteOptions): Router {
       // cause Step 2 to re-run and (in a private chat) incorrectly redirect
       // the owner to the shared @use_brian_bot.
       let foundLinked = false
-      let linkedIdentity: Pick<LinkedAccount, 'id' | 'assistantId' | 'linkedAtGeneration' | 'linkedAt'> | undefined
+      let linkedIdentity: LinkedAccount | undefined
       let foundLinkedOwner = false
       const telegramUserId = incoming.userId
 
@@ -1312,7 +1313,7 @@ export function telegramByoRoutes(options: TelegramByoRouteOptions): Router {
               channelUserId = found.id
               isIdentified = true
               foundLinked = true
-              linkedIdentity = { id: linked.id, assistantId: linked.assistantId, linkedAt: linked.linkedAt, linkedAtGeneration: linked.linkedAtGeneration }
+              linkedIdentity = linked
               foundLinkedOwner = found.id === ownerId
             }
           }
@@ -1677,7 +1678,7 @@ type ProcessMessageParams = {
   isIdentified: boolean
   /** Sender came in through their own linked Telegram account (`foundLinked`). */
   senderLinkedIdentity: boolean
-  linkedIdentity?: Pick<LinkedAccount, 'id' | 'assistantId' | 'linkedAtGeneration' | 'linkedAt'>
+  linkedIdentity?: LinkedAccount
   /** Explicitly allowlisted, unlinked private sender: conversation-only lane. */
   externalGuest: boolean
   /** Explicit per-integration opt-in for connector tools on that guest lane. */
@@ -2264,13 +2265,14 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
   // Session key mirrors this route's processChannelMessage call (userId =
   // channelUserId). Null (non-image / no store / failure) keeps the
   // block-only turn. See docs/architecture/engine/file-handling.md.
+  const address = channelAddress('telegram', incoming, {
+    channelIntegrationId: params.integrationId, link: params.linkedIdentity,
+  })
   const cacheImage = (file: { buffer: Buffer; mime: string; fileName: string }) =>
     params.fileStore && !externalGuest && !recording && !conversationContext
       ? cacheInboundImage({
           fileStore: params.fileStore,
-          channelType: 'telegram',
-          channelId: incoming.channelId,
-          isGroupChat: incoming.isGroupChat,
+          ...address,
           userId: channelUserId,
           assistant,
           file,
@@ -2480,9 +2482,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     senderLinkedIdentity,
     externalGuest,
     externalGuestConnectorTools,
-    channelType: 'telegram',
-    channelId: incoming.channelId,
-    channelIntegrationId: params.integrationId,
+    ...address,
     channelIntegrationStore: params.integrationStore,
     telegramProviderIdentity: params.providerIdentity,
     credentialCurrent: !conversationContext && recording?.policy.destination === 'personal' && groupInput?.classification
@@ -2505,7 +2505,6 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     providerVisibleContext,
     // Raw paste (pre-attachment-context) for the large-paste intercept.
     rawUserText: incoming.text ?? '',
-    isGroupChat: incoming.isGroupChat,
     replyToMessageId: incoming.replyToMessageId ?? null,
     replyRaw,
     incomingChannelMessageId: incoming.messageId ?? null,

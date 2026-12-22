@@ -72,6 +72,7 @@ import { billingPartyForAssistant } from '../billing-party.js'
 import type { DeferredConfirmationStore } from '../db/deferred-confirmation-store.js'
 import { ensureSlackConnectorInstance } from '../ingest/slack-connector-instance.js'
 import { cacheInboundImageTag } from './channel-file-cache.js'
+import { channelAddress, type ChannelLink } from './channel-session.js'
 import { classifyMedia, buildDocumentFiledReply, buildOversizeDocReply } from '../ingest/channel-media-intake.js'
 import { dispatchReactionFeedback } from '../feedback/reaction-dispatch.js'
 import {
@@ -307,8 +308,8 @@ export function shouldAbortForEdit(
 export type SlackSenderResolution = {
   userId: string
   isIdentified: boolean
-  /** true when a link-code binding decided the identity (email path skipped). */
-  viaLink: boolean
+  /** Only set when an account link decided the identity (email path skipped). */
+  link?: ChannelLink
 }
 
 /**
@@ -366,7 +367,7 @@ export async function resolveSlackSender(params: {
         const found = await findUser(linked.userId)
         if (found) {
           await ensureMember(assistantId, found.id)
-          return { userId: found.id, isIdentified: true, viaLink: true }
+          return { userId: found.id, isIdentified: true, link: linked }
         }
       }
     } catch (err) {
@@ -384,7 +385,7 @@ export async function resolveSlackSender(params: {
         assistantId,
         params.fetchProfile,
       )
-      return { userId: resolved.user.id, isIdentified: resolved.isIdentified, viaLink: false }
+      return { userId: resolved.user.id, isIdentified: resolved.isIdentified }
     } catch (err) {
       console.error('[slack] channel user resolution failed:', err)
     }
@@ -844,6 +845,7 @@ export function slackRoutes(options: SlackRouteOptions): Router {
           channelUserId,
           ownerId,
           isIdentified,
+          link: sender.link,
           integrationId: integration.id,
           archiveConnectorInstanceId: integration.connectorInstanceId,
           threadTs,
@@ -1242,6 +1244,7 @@ type ProcessMessageParams = {
   channelUserId: string
   ownerId: string
   isIdentified: boolean
+  link?: ChannelLink
   integrationId: string
   archiveConnectorInstanceId?: string | null
   threadTs?: string
@@ -1607,6 +1610,9 @@ export async function loadSlackThreadBootstrapContext(args: {
 
 async function processMessage(params: ProcessMessageParams): Promise<void> {
   const { adapter, incoming, assistant, channelUserId, ownerId, isIdentified, threadTs, botToken, ingestChannelMediaRef } = params
+  const address = channelAddress('slack', incoming, {
+    channelIntegrationId: params.integrationId, sessionChannelId: params.sessionChannelId, link: params.link,
+  })
   const threadOpts = threadTs ? { threadTs } : undefined
 
   const statusThreadTs = incoming.replyToMessageId ?? incoming.messageId
@@ -1717,13 +1723,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
         const tag = params.fileStore
           ? await cacheInboundImageTag({
               fileStore: params.fileStore,
-              channelType: 'slack',
-              channelId: params.sessionChannelId,
-              isGroupChat: incoming.isGroupChat,
-              // MUST match what processChannelMessage below passes as
-              // `userId` — the cache row's session is an idempotent
-              // find of the turn's own session, and a mismatch would
-              // create a second session and an unreadable cache row.
+              ...address,
               userId: channelUserId,
               assistant,
               file: { buffer: dl.buffer, mime: dl.mimeType, fileName: dl.name },
@@ -1902,11 +1902,8 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     ownerId,
     assistant: { ...assistant, ownerUserId: ownerId },
     isIdentified,
-    channelType: 'slack',
-    channelId: incoming.channelId,
-    channelIntegrationId: params.integrationId,
+    ...address,
     channelIntegrationStore: params.integrationStore,
-    sessionChannelId: params.sessionChannelId,
     realtimeThreadTarget: params.realtimeThreadTarget,
     actorChannelId: incoming.userId, // Slack user id (e.g. U0123) → X-UseBrian-Actor-Id
     messageText: incoming.text,
@@ -1915,7 +1912,6 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     readProviderHistory,
     // Raw paste for the large-paste intercept (Slack has no prefix wrapper).
     rawUserText: incoming.text ?? '',
-    isGroupChat: incoming.isGroupChat,
     replyToMessageId: incoming.replyToMessageId ?? null,
     incomingChannelMessageId: incoming.messageId ?? null,
     archiveIncoming: incoming,

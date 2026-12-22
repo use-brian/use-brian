@@ -352,7 +352,8 @@ describe('[COMP:api/wechat-inbound] staff execution, isolation and fixed refusal
       expect(call).toMatchObject({
         userId: b.account, ownerId: 'billing-owner', isIdentified: true, senderLinkedIdentity: true,
         connectorAuthority: 'sender', actorChannelId: b.sender, channelId: b.sender,
-        channelIntegrationId: b.integrationId,
+        channelIntegrationId: b.integrationId, isGroupChat: false,
+        dmPrincipal: { providerUserId: b.sender, integrationId: b.integrationId },
         sessionChannelId: wechatSessionChannelId(receiptFor(b)),
       })
       expect(call.interactionScope).toMatchObject({ integrationId: b.channelId, sessionId: wechatSessionChannelId(receiptFor(b)) })
@@ -375,6 +376,16 @@ describe('[COMP:api/wechat-inbound] staff execution, isolation and fixed refusal
     await expect(pipelineCalls()[0].hooks.sendResponse('Fictional private result')).rejects.toThrow()
     expect(world.identityStore.isWechatReceiptCurrent).toHaveBeenCalledWith(receiptFor(bot))
     expect(world.sent).toEqual([])
+  })
+
+  it('rejects a group or mismatched physical peer before dispatching a staff DM', async () => {
+    const [bot] = bots(1)
+    const w = inboundWorld([bot])
+    await w.send(bot, 'hi', { isGroupChat: true })
+    await w.send(bot, 'hi', { channelId: 'other@im.wechat' })
+    expect(dispatchIncomingMessageEvent).not.toHaveBeenCalled()
+    expect(processChannelMessage).not.toHaveBeenCalled()
+    expect(w.sent).toEqual([])
   })
 
   it('A5: legacy/unbound bots, unknown or missing senders, store failure and duplicates make zero model calls', async () => {

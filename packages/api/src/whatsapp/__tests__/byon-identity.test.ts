@@ -5,9 +5,10 @@ const input = {
   channelId: 'connection', chatJid: 'group@g.us', senderJid: '12345678@lid',
   senderPnJid: '15551234567:2@s.whatsapp.net', senderName: 'Sender',
 }
+const link = { userId: 'verified-user', id: 'link', assistantId: null, providerMetadata: null, linkedAtGeneration: '100.000001' }
 function deps() {
   return {
-    findLinkedAccount: vi.fn(async (_provider: string, _providerId: string) => ({ userId: 'verified-user' } as { userId: string } | null)),
+    findLinkedAccount: vi.fn<WhatsappByonIdentityDeps['findLinkedAccount']>(async () => link),
     findUser: vi.fn(async () => ({ id: 'verified-user' } as { id: string } | null)),
     // A stale shadow cache's identified flag must never authorize approvals.
     resolveShadow: vi.fn(async () => ({ user: { id: 'shadow-user' }, isIdentified: true })),
@@ -19,7 +20,7 @@ describe('BYON production turn identity', () => {
     const d = deps()
     const identity = await resolveWhatsappByonTurnIdentity(input, 'assistant', d)
     expect(identity).toEqual({
-      userId: 'verified-user', isIdentified: true, actorChannelId: input.senderPnJid,
+      userId: 'verified-user', isIdentified: true, actorChannelId: input.senderPnJid, providerUserId: '15551234567', link,
       interactionScope: { channelType: 'whatsapp', integrationId: 'connection', conversationId: 'group@g.us', senderId: input.senderPnJid },
     })
     expect(d.findLinkedAccount).toHaveBeenCalledExactlyOnceWith('whatsapp', '15551234567')
@@ -50,7 +51,7 @@ describe('BYON production turn identity', () => {
 
   it('does not turn a LID into a phone-number linked account or shadow key', async () => {
     const d = deps()
-    d.findLinkedAccount.mockImplementation(async (_provider, id) => id === '15551234567' ? { userId: 'phone-owner' } : null)
+    d.findLinkedAccount.mockImplementation(async (_provider, id) => id === '15551234567' ? { ...link, userId: 'phone-owner' } : null)
     const lid = await resolveWhatsappByonTurnIdentity({ ...input, senderJid: '15551234567@lid', senderPnJid: undefined }, 'assistant', d)
     expect(lid).toMatchObject({ userId: 'shadow-user', isIdentified: false, actorChannelId: '15551234567@lid',
       interactionScope: { senderId: '15551234567@lid' } })

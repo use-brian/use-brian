@@ -78,6 +78,7 @@ import { AuthorityChangedError } from '../context-scope/authority-lease.js'
 import { channelConfirmations, confirmationMessage, type ChannelInteractionScope } from './channel-interactions.js'
 import { channelUserErrorText } from './_channel-error-text.js'
 import { cacheInboundImageTag } from './channel-file-cache.js'
+import { channelAddress } from './channel-session.js'
 import { billingPartyForAssistant } from '../billing-party.js'
 import type { ChatArchiveLiveMedia } from '../chat-archive/live-media.js'
 import { archiveMediaRef } from '../chat-archive/live-media.js'
@@ -377,6 +378,7 @@ export function wechatRoutes(options: WechatRouteOptions): Router {
     const { channelId, message, generation } = parsed.data
     const incoming = message as unknown as IncomingMessage
     const peerId = incoming.channelId
+    if (incoming.isGroupChat || peerId !== incoming.userId) return
 
     try {
       // 1. Workflow ingress requires an active channel, not chat capability.
@@ -649,6 +651,9 @@ export function wechatRoutes(options: WechatRouteOptions): Router {
     const { adapter, incoming, assistant, receipt, sessionChannelId, ownerId, routing, channelId, creds } = params
     const channelUserId = receipt.accountId
     const peerId = incoming.channelId
+    const address = channelAddress('wechat', incoming, {
+      channelIntegrationId: params.integrationId, sessionChannelId,
+    })
     const raw = incoming.raw as WeixinMessage | undefined
 
     // ── Build content blocks (text + downloaded/decrypted media) ──
@@ -754,8 +759,7 @@ export function wechatRoutes(options: WechatRouteOptions): Router {
           const tag = options.fileStore
             ? await cacheInboundImageTag({
                 fileStore: options.fileStore,
-                channelType: 'wechat',
-                channelId: sessionChannelId,
+                ...address,
                 userId: channelUserId,
                 assistant,
                 file: { buffer: media.data, mime: media.mime, fileName: media.name },
@@ -859,16 +863,12 @@ export function wechatRoutes(options: WechatRouteOptions): Router {
       connectorAuthority: 'sender',
       actorChannelId: incoming.userId,
       credentialCurrent,
-      channelType: 'wechat',
-      channelId: peerId,
-      sessionChannelId,
-      channelIntegrationId: params.integrationId,
+      ...address,
       channelIntegrationStore: options.integrationStore,
       messageText: incoming.text,
       userContentBlocks,
       // Raw paste for the large-paste intercept (WeChat has no prefix wrapper).
       rawUserText: incoming.text ?? '',
-      isGroupChat: false,
       replyToMessageId: incoming.replyToMessageId ?? null,
       incomingChannelMessageId: incoming.messageId ?? null,
       archiveIncoming: incoming,

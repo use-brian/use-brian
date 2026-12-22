@@ -47,7 +47,7 @@ import { resolveLiveAccessCeilingSystem } from '../../context-scope/resolve-turn
 import { CUSTOM_MODEL_IMAGE_REJECTION } from '../_channel-error-text.js'
 import { channelUserErrorText } from '../_channel-error-text.js'
 import { AuthorityChangedError } from '../../context-scope/authority-lease.js'
-import type { ChannelHooks } from '../channel-pipeline.js'
+import { processChannelMessage, type ChannelHooks } from '../channel-pipeline.js'
 import type { OutgoingMessage } from '@use-brian/channels'
 import type { ToolConfirmationRequest, ConfirmationResolver } from '@use-brian/agent-runtime/mcp/types.js'
 
@@ -1729,7 +1729,8 @@ describe('[COMP:api/telegram-byo-route] media-group buffering', () => {
           capabilityStore: {} as never,
           apiUrl: 'http://test',
           fileStore: fileStore as never,
-          linkedAccountStore: { findByProvider: vi.fn(async () => ({ userId: 'owner_1', assistantId: 'assistant_1' })) } as never,
+          linkedAccountStore: { findByProvider: vi.fn(async () => ({ userId: 'owner_1', assistantId: 'assistant_1',
+            id: 'link', linkedAtGeneration: '100.000001' })) } as never,
           channelUserStore: {} as never,
         }),
       )
@@ -1753,12 +1754,12 @@ describe('[COMP:api/telegram-byo-route] media-group buffering', () => {
       // Both photos cached, keyed to this route's own pipeline session key
       // (userId = the CHANNEL user, not the owner-as-such — same value the
       // pipeline passes) and stamped workspace-shared.
+      const dmPrincipal = { accountLinkId: 'link', linkedAtGeneration: '100.000001', linkedAssistantId: 'assistant_1',
+        providerUserId: '42', integrationId: 'integ_1' }
+      expect(processChannelMessage).toHaveBeenLastCalledWith(expect.objectContaining({ dmPrincipal }))
       expect(mockFindOrCreateSession).toHaveBeenCalledWith({
-        assistantId: 'assistant_1',
-        userId: 'owner_1',
-        channelType: 'telegram',
-        channelId: '9001',
-      })
+        assistantId: 'assistant_1', workspaceId: 'ws_1', userId: 'owner_1', channelType: 'telegram', channelId: '9001',
+      }, dmPrincipal)
       expect(fileStore.cache).toHaveBeenCalledTimes(2)
       expect(fileStore.cache).toHaveBeenCalledWith(expect.objectContaining({
         sessionId: 'byo_sess_1',

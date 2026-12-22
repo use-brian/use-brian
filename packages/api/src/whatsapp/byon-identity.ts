@@ -1,8 +1,9 @@
+import type { ChannelLink } from '../routes/channel-session.js'
 import type { ChannelInteractionScope } from '../routes/channel-interactions.js'
 import type { WhatsappBotInput } from '../routes/whatsapp-bot-handler.js'
 
 export type WhatsappByonIdentityDeps = {
-  findLinkedAccount: (provider: string, providerId: string) => Promise<{ userId: string } | null>
+  findLinkedAccount: (provider: string, providerId: string) => Promise<({ userId: string } & ChannelLink) | null>
   findUser: (userId: string) => Promise<{ id: string } | null>
   resolveShadow: (providerUserId: string, assistantId: string, displayName: string | null) => Promise<{ user: { id: string } }>
 }
@@ -38,9 +39,11 @@ export async function resolveWhatsappByonTurnIdentity(
   input: Pick<WhatsappBotInput, 'channelId' | 'chatJid' | 'senderJid' | 'senderPnJid' | 'senderName'>,
   assistantId: string,
   deps: WhatsappByonIdentityDeps,
-): Promise<{ userId: string; isIdentified: boolean; actorChannelId: string; interactionScope: ChannelInteractionScope }> {
+): Promise<{ userId: string; isIdentified: boolean; actorChannelId: string; interactionScope: ChannelInteractionScope;
+  providerUserId: string; link?: ChannelLink }> {
   const { senderId, providerUserId } = whatsappByonSender(input)
   const scope = {
+    providerUserId,
     actorChannelId: senderId,
     interactionScope: { channelType: 'whatsapp', integrationId: input.channelId, conversationId: input.chatJid, senderId },
   }
@@ -50,7 +53,7 @@ export async function resolveWhatsappByonTurnIdentity(
     const linked = await deps.findLinkedAccount('whatsapp', providerUserId)
     if (linked) {
       const user = await deps.findUser(linked.userId)
-      if (user && user.id === linked.userId) return { ...scope, userId: user.id, isIdentified: true }
+      if (user && user.id === linked.userId) return { ...scope, userId: user.id, isIdentified: true, link: linked }
     }
   } catch (error) {
     console.error('[whatsapp-byon] verified sender lookup failed; using unidentified shadow:', error)

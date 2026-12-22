@@ -13,11 +13,12 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import express from 'express'
 import request from 'supertest'
 import { afterAll, describe, expect, it } from 'vitest'
-import { getAppPool, getPool, query } from '../../db/client.js'
+import { applyRLSGucs, getAppPool, getPool, query } from '../../db/client.js'
+import { channelAddress, openChannelSession } from '../channel-session.js'
 import { createMemory, searchMemories } from '../../db/memories.js'
 import { runWithAgentAccess } from '../../db/agent-access-context.js'
 import { findAssistantById } from '../../db/users.js'
-import { findOrCreateSession, findSessionAuthorityById } from '../../db/sessions.js'
+import { findSessionAuthorityById } from '../../db/sessions.js'
 import { getWorkspaceRoleSystem } from '../../db/workspace-store.js'
 import { resolveExecutionContextSystem } from '../../context-scope/execution-context.js'
 import { connectorExposureAllowed } from '../../context-scope/connector-exposure.js'
@@ -112,7 +113,10 @@ async function turn(f: World, receipt: WechatIdentityReceipt, assistantId = f.as
   const r = resolved.receipt
   const assistant = (await findAssistantById(assistantId))!
   const sessionChannelId = wechatSessionChannelId(r)
-  const session = await findOrCreateSession({ assistantId, userId: r.accountId, channelType: 'wechat', channelId: sessionChannelId })
+  const integration = (await query('SELECT id FROM channel_integrations WHERE channel_id=$1', [r.channelId])).rows[0]
+  const session = await openChannelSession({ userId: r.accountId, assistant,
+    ...channelAddress('wechat', { userId: r.senderId, channelId: r.senderId, isGroupChat: false },
+      { sessionChannelId, channelIntegrationId: integration.id }) })
   const authority = (await findSessionAuthorityById(session.id))!
   const billingUserId = await billingPartyForAssistant({ id: assistant.id, ownerUserId: null, workspaceId: f.w })
   const ctx = await resolveExecutionContextSystem({
@@ -136,11 +140,30 @@ async function turn(f: World, receipt: WechatIdentityReceipt, assistantId = f.as
     workspaceId: f.w, assistantId, userId: r.accountId, channelType: 'wechat', channelId: r.senderId,
     sessionChannelId, recipientType: 'individual', scopeEvidence: {},
   })
-  return { receipt: r, ctx, access, memories, deliver, billingUserId, lease: ctx.executionContext.security.authority }
+  return { receipt: r, session, ctx, access, memories, deliver, billingUserId, lease: ctx.executionContext.security.authority }
 }
 
 describe('[COMP:api/wechat-inbound] WeChat staff access on PostgreSQL (A6, A7, A8, A11)', () => {
   afterAll(async () => { await getAppPool().end(); await pool.end() })
+
+  it('selects the member home for a verified QR-bound DM and rejects a revoked receipt', async () => {
+    const f = await world()
+    const receipt = await connectSelf(f, f.carol)
+    const tx = await pool.connect()
+    try {
+      await tx.query('BEGIN')
+      await applyRLSGucs(tx, f.carol)
+      await tx.query("SELECT department_set_home($1,'user',$2,$3)", [f.w, f.carol, f.sales])
+      await tx.query('COMMIT')
+    } finally { await tx.query('ROLLBACK'); tx.release() }
+    const integration = (await query('SELECT id FROM channel_integrations WHERE channel_id=$1', [receipt.channelId])).rows[0]
+    const input = { userId: f.carol, assistant: { id: f.assistant, workspaceId: f.w },
+      ...channelAddress('wechat', { userId: receipt.senderId, channelId: receipt.senderId, isGroupChat: false },
+        { sessionChannelId: wechatSessionChannelId(receipt), channelIntegrationId: integration.id }) }
+    expect(await openChannelSession(input)).toMatchObject({ contextGroupId: f.sales, effectiveClearance: 'confidential' })
+    await store.revokeOwnWechatBinding(f.carol, receipt.bindingId)
+    await expect(openChannelSession(input)).rejects.toMatchObject({ code: 'context_not_available' })
+  })
 
   it('A6: each staff WeChat turn reads exactly what that account may read; the assistant ceiling still wins', async () => {
     const f = await world()
@@ -149,6 +172,7 @@ describe('[COMP:api/wechat-inbound] WeChat staff access on PostgreSQL (A6, A7, A
     const [alice, carol, bob] = await Promise.all([connectSelf(f, f.alice), connectSelf(f, f.carol), connectSelf(f, f.bob)])
 
     const at = await turn(f, alice)
+    expect(at.session.effectiveClearance).toBe('internal')
     const a = await at.memories()
     expect(a).toContain(f.secret.general)
     expect(a).toContain(f.secret.salesInternal)
@@ -166,6 +190,7 @@ describe('[COMP:api/wechat-inbound] WeChat staff access on PostgreSQL (A6, A7, A
     expect(b).not.toContain(f.secret.salesConfidential)
 
     // The narrower assistant still caps a permitted member.
+    await query('UPDATE channel_assistants SET assistant_id=$2 WHERE channel_id=$1', [carol.channelId, f.narrow])
     const nt = await turn(f, carol, f.narrow)
     const narrowed = await nt.memories()
     expect(narrowed).toContain(f.secret.narrowSalesInternal)

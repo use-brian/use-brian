@@ -25,6 +25,7 @@ import { createWechatConnectorClient } from '../wechat/connector-client.js'
 import { createFeishuConnectorClient } from '../feishu/connector-client.js'
 import { createWhatsappByonRuntime } from '../whatsapp/byon-runtime.js'
 import { resolveWhatsappByonTurnIdentity } from '../whatsapp/byon-identity.js'
+import { channelAddress } from '../routes/channel-session.js'
 import { processChannelMessage } from '../routes/channel-pipeline.js'
 import { requireAuth } from '../auth/middleware.js'
 import { createTaskAdmissionPort } from '../db/task-admission-store.js'
@@ -198,7 +199,8 @@ export async function registerChannels(scope: ChannelsScope) {
             actorChannelId: identity.actorChannelId,
             interactionScope: identity.interactionScope,
             questionIntegrationId: integration?.id,
-            channelIntegrationId: integration?.id,
+            ...channelAddress('whatsapp', { channelId: input.chatJid, isGroupChat: input.isGroup, userId: identity.providerUserId },
+              { channelIntegrationId: integration?.id, link: identity.link }),
             backgroundModel,
             decisionRuntime,
             ownerId: channel.ownerUserId,
@@ -211,14 +213,11 @@ export async function registerChannels(scope: ChannelsScope) {
               clearance: channel.assistantClearance,
               kind: channel.assistantKind,
             },
-            channelType: 'whatsapp',
-            channelId: input.chatJid,
             mediaEpisodeId: input.mediaEpisodeId,
             messageText: input.text,
             rawUserText: input.text,
             artifactPromoter,
             userContentBlocks: [{ type: 'text', text: input.text }],
-            isGroupChat: input.isGroup,
             incomingChannelMessageId: input.messageId,
             archiveIncoming: {
               userId: input.senderPnJid ?? input.senderJid,

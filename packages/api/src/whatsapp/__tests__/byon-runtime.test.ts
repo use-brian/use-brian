@@ -115,7 +115,8 @@ describe('BYON shared confirmations', () => {
 
   it('composes the same sender-scoped identity used by boot under the runtime lock', async () => {
     const pipeline = vi.fn()
-    const linked = vi.fn(async () => ({ userId: 'linked-sender' }))
+    const link = { userId: 'linked-sender', id: 'link', assistantId: null, providerMetadata: null, linkedAtGeneration: '100.000001' }
+    const linked = vi.fn(async () => link)
     const shadow = vi.fn()
     const { runAssistant } = setup(async ({ input: event, ctx: channel }) => {
       const identity = await resolveWhatsappByonTurnIdentity(event, channel.assistantId!, {
@@ -128,6 +129,7 @@ describe('BYON shared confirmations', () => {
     })
     expect(pipeline).toHaveBeenCalledExactlyOnceWith({
       ownerId: 'owner', userId: 'linked-sender', isIdentified: true, actorChannelId: '15551234567@s.whatsapp.net',
+      providerUserId: '15551234567', link,
       interactionScope: { channelType: 'whatsapp', integrationId: input.channelId, conversationId: input.chatJid, senderId: '15551234567@s.whatsapp.net' },
     })
     expect(shadow).not.toHaveBeenCalled()
