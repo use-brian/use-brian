@@ -4429,15 +4429,14 @@ export const zh: Dictionary = {
       tokenPlan: {
         title: "阿里雲百煉 Token Plan API 金鑰 · 北京", model: "Qwen 3.7 Plus · Token Plan（北京）",
         key: "Token Plan API 金鑰", replace: "更換 Token Plan API 金鑰", placeholder: "貼上北京地區的 Token Plan API 金鑰（sk-sp-…）",
-        warning: "阿里雲標準條款禁止自訂應用程式後端呼叫。驗證金鑰前，請確認阿里雲已明確授權此部署。",
-        authorize: "我已獲授權，驗證並儲存",
+        helper: "儲存時會驗證金鑰並消耗方案額度。阿里雲標準條款禁止自訂後端呼叫。僅在阿里雲明確授權此部署後使用。",
         unavailable: "Token Plan 需要已連線的帳號，且私人聊天只能選擇一位助理。研究模式請選擇其他模型。",
       },
       codingPlan: {
         title: "Qwen Coding Plan API 金鑰 · 國際版",
         description: "個人金鑰僅用於你在此工作區的私人聊天，其他成員無法使用。",
         helper: "儲存時會驗證金鑰並消耗方案額度。請僅在取得阿里雲許可後使用。背景任務可能另行收費。",
-        noKey: "尚未設定金鑰",
+        noKey: "尚未設定金鑰", verifying: "正在驗證…",
         model: "Qwen 3.7 Plus · Coding Plan",
         hint: "僅限私人聊天。不會自動切換至付費模型。",
         key: "Coding Plan API 金鑰", replace: "更換 Coding Plan API 金鑰", placeholder: "貼上國際版 Coding Plan API 金鑰（sk-sp-…）", disconnect: "中斷連線",

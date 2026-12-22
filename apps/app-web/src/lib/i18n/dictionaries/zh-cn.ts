@@ -4389,15 +4389,14 @@ export const zhCN: Dictionary = {
       tokenPlan: {
         title: "阿里云百炼 Token Plan API 密钥 · 北京", model: "Qwen 3.7 Plus · Token Plan（北京）",
         key: "Token Plan API 密钥", replace: "更换 Token Plan API 密钥", placeholder: "粘贴北京地域的 Token Plan API 密钥（sk-sp-…）",
-        warning: "阿里云标准条款禁止自定义应用程序后端调用。验证密钥前，请确认阿里云已明确授权本部署。",
-        authorize: "我已获授权，验证并保存",
+        helper: "保存时会验证密钥并消耗套餐额度。阿里云标准条款禁止自定义后端调用。仅在阿里云明确授权本部署后使用。",
         unavailable: "Token Plan 需要已连接的账号，且私人聊天只能选择一位助手。研究模式请选择其他模型。",
       },
       codingPlan: {
         title: "Qwen Coding Plan API 密钥 · 国际版",
         description: "个人密钥仅用于你在此工作区的私人聊天，其他成员无法使用。",
         helper: "保存时会验证密钥并消耗套餐额度。请仅在取得阿里云许可后使用。后台任务可能另行收费。",
-        noKey: "尚未设置密钥",
+        noKey: "尚未设置密钥", verifying: "正在验证…",
         model: "Qwen 3.7 Plus · Coding Plan",
         hint: "仅限私人聊天。不会自动切换至付费模型。",
         key: "Coding Plan API 密钥", replace: "更换 Coding Plan API 密钥", placeholder: "粘贴国际版 Coding Plan API 密钥（sk-sp-…）", disconnect: "断开连接",

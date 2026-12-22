@@ -4442,15 +4442,14 @@ export const ja: Dictionary = {
       tokenPlan: {
         title: "Aliyun Token Plan API キー · 北京", model: "Qwen 3.7 Plus · Token Plan（北京）",
         key: "Token Plan API キー", replace: "Token Plan API キーを置き換える", placeholder: "北京の Token Plan API キーを貼り付け（sk-sp-…）",
-        warning: "Aliyun の標準規約では独自アプリのバックエンドからの利用は禁止されています。キーの検証前に、この環境での利用が明示的に許可されていることを確認してください。",
-        authorize: "許可を取得済みです。検証して保存",
+        helper: "保存時のキーの検証は利用枠を消費します。Aliyun の標準規約では独自のバックエンドからの利用は禁止されています。この環境での利用が明示的に許可された場合のみ使用してください。",
         unavailable: "Token Plan は接続済みのアカウントと非公開チャットのアシスタント1人が必要です。リサーチには別のモデルを選択してください。",
       },
       codingPlan: {
         title: "Qwen Coding Plan API キー · 国際版",
         description: "このワークスペースの非公開チャット専用の個人キーです。他のメンバーは使用できません。",
         helper: "保存時のキーの検証は利用枠を消費します。Alibaba Cloud の許可がある場合のみ使用してください。バックグラウンド処理には別料金がかかる場合があります。",
-        noKey: "キー未設定",
+        noKey: "キー未設定", verifying: "検証中…",
         model: "Qwen 3.7 Plus · Coding Plan",
         hint: "非公開チャット専用。有料モデルへの自動切替なし。",
         key: "Coding Plan API キー", replace: "Coding Plan API キーを置き換える", placeholder: "国際版 Coding Plan API キーを貼り付け（sk-sp-…）", disconnect: "切断",

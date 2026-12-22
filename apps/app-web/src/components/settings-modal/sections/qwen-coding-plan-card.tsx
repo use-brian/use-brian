@@ -1,9 +1,8 @@
 "use client";
 
 import { ALIYUN_TOKEN_PLAN, QWEN_CODING_PLAN, type PersonalPlanSelector } from "@use-brian/shared/model-registry";
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { useId, useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
-import { confirmDialog } from "@/components/ui/confirm-dialog";
 import { codingPlanRequest } from "@/lib/api/qwen-coding-plan";
 import { useT } from "@/lib/i18n/client";
 import { evictSurfaceCacheKey, seedSurfaceCache } from "@/lib/surface-cache";
@@ -30,24 +29,16 @@ function Connection({ workspaceId, viewerId, cacheKey, connected, plan }: { work
   const labels = beijing ? tokenPlan : t;
   const inputId = useId();
   const [secret, setSecret] = useState("");
-  const [saving, setSaving] = useState(false);
+  const [pending, setPending] = useState<"verify" | "disconnect" | null>(null);
   const [failed, setFailed] = useState(false);
-  const confirmation = useRef<AbortController | null>(null);
-  useEffect(() => () => confirmation.current?.abort(), []);
+  const saving = pending !== null;
 
   async function change(disconnect: boolean) {
     if (saving || getUserInfo()?.id !== viewerId || (!disconnect && !secret.trim())) return;
-    setSaving(true);
+    setPending(disconnect ? "disconnect" : "verify");
     setFailed(false);
     try {
-      // Confirmation is local. No credential leaves the field before approval.
-      if (beijing && !disconnect) {
-        const controller = new AbortController();
-        confirmation.current = controller;
-        const allowed = await confirmDialog({ title: tokenPlan.title, description: tokenPlan.warning,
-          confirmLabel: tokenPlan.authorize, cancelLabel: actions.cancel, signal: controller.signal });
-        if (!allowed || controller.signal.aborted || getUserInfo()?.id !== viewerId) return;
-      }
+      // PUT verifies with the selected provider before committing the key.
       const next = await codingPlanRequest(workspaceId, viewerId, disconnect ? "disconnect" : { apiKey: secret.trim() }, plan);
       setSecret("");
       evictSurfaceCacheKey(cacheKey);
@@ -55,8 +46,7 @@ function Connection({ workspaceId, viewerId, cacheKey, connected, plan }: { work
     } catch {
       setFailed(true);
     } finally {
-      confirmation.current = null;
-      setSaving(false);
+      setPending(null);
     }
   }
 
@@ -66,7 +56,7 @@ function Connection({ workspaceId, viewerId, cacheKey, connected, plan }: { work
       <p className="text-[12px] text-muted-foreground mt-0.5">{t.description}</p>
     </div>
     <div role="status" className="rounded-lg bg-muted/30 px-3 py-2 text-[13px]">
-      {connected ? <span className="font-medium">{t.connected}</span> : <span className="text-muted-foreground">{t.noKey}</span>}
+      {pending === "verify" ? t.verifying : connected ? <span className="font-medium">{t.connected}</span> : <span className="text-muted-foreground">{t.noKey}</span>}
     </div>
     <form className="space-y-2 pt-1" onSubmit={event => { event.preventDefault(); void change(false); }}>
       <label htmlFor={inputId} className="block text-[12px] font-medium text-muted-foreground">
@@ -78,15 +68,15 @@ function Connection({ workspaceId, viewerId, cacheKey, connected, plan }: { work
       <div className="flex items-center gap-2">
         <button type="submit" disabled={saving || !secret.trim()}
           className="min-h-11 md:min-h-0 text-sm font-medium bg-action text-action-foreground px-4 py-2 rounded-lg hover:bg-action/90 transition-colors disabled:opacity-50">
-          {saving ? actions.purposeSaving : actions.save}
+          {actions.save}
         </button>
         {connected && <button type="button" disabled={saving} onClick={() => void change(true)}
           className="min-h-11 md:min-h-0 text-sm font-medium border border-red-400/30 text-red-400 px-4 py-2 rounded-lg hover:bg-red-400/10 transition-colors disabled:opacity-50">
-          {t.disconnect}
+          {pending === "disconnect" ? actions.purposeSaving : t.disconnect}
         </button>}
       </div>
     </form>
     {failed && <p role="alert" className="text-xs text-destructive">{t.failed}</p>}
-    <p className="text-[12px] text-muted-foreground pt-1 leading-relaxed">{t.helper}</p>
+    <p className="text-[12px] text-muted-foreground pt-1 leading-relaxed">{beijing ? tokenPlan.helper : t.helper}</p>
   </section>;
 }

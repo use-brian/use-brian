@@ -4648,15 +4648,14 @@ export const en = {
       tokenPlan: {
         title: "Aliyun Token Plan API key · Beijing", model: "Qwen 3.7 Plus · Token Plan (Beijing)",
         key: "Token Plan API key", replace: "Replace Token Plan API key", placeholder: "Paste your Beijing Token Plan API key (sk-sp-…)",
-        warning: "Aliyun’s standard terms exclude custom application backends. Confirm that Aliyun expressly authorizes this deployment before verifying your key.",
-        authorize: "I have authorization. Verify and save",
+        helper: "Save verifies your key using plan quota. Aliyun’s standard terms exclude custom backends. Use only with express authorization for this deployment.",
         unavailable: "Token Plan requires a connected account and one assistant in a private Chat. Choose another model for Research.",
       },
       codingPlan: {
         title: "Qwen Coding Plan API key · International",
         description: "Use your personal key for private Chat in this workspace. Other members cannot use it.",
         helper: "Save verifies your key using plan quota. Use only with Alibaba Cloud’s permission. Background tasks may incur separate charges.",
-        noKey: "No key set",
+        noKey: "No key set", verifying: "Verifying…",
         model: "Qwen 3.7 Plus · Coding Plan",
         hint: "Private Chat only. No paid fallback.",
         key: "Coding Plan API key", replace: "Replace Coding Plan API key", placeholder: "Paste your international Coding Plan API key (sk-sp-…)", disconnect: "Disconnect",
