@@ -25,9 +25,3 @@ export function deploymentCredentialPool(pool?: ExternalCredentialPool): Externa
     },
   }
 }
-
-/** Keep the separately authorized workspace Coding Plan route. Don't send
- * likely subscription secrets to third-party probes, PAYG or shared Token Plan. */
-export function validWorkspaceCredential(baseUrl: string, key?: string | null): boolean {
-  return !isSubscriptionKey(key) || baseUrl === codingPlanBaseUrl || baseUrl === 'https://coding.dashscope.aliyuncs.com/v1'
-}

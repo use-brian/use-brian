@@ -12,7 +12,7 @@ import {
 import type { WorkspaceCustomLlmEndpointStore, WorkspaceCustomLlmProfileRuntime } from '../db/workspace-custom-llm-endpoints.js'
 import type { LLMProvider, ProviderRequest } from '@use-brian/agent-runtime/providers/types.js'
 import { MutableProviderAvailability, ALIYUN_TOKEN_PLAN, QWEN_CODING_PLAN, type PersonalPlanSelector } from '@use-brian/shared/model-registry'
-import { assertDeploymentKey, codingPlanBaseUrl, deploymentCredentialPool } from '../qwen-plan-credentials.js'
+import { assertDeploymentKey, codingPlanBaseUrl, deploymentCredentialPool, tokenPlanBaseUrl } from '../qwen-plan-credentials.js'
 import { createCodingPlan } from '../qwen-coding-plan.js'
 import { resolveChatModelSelection } from '../model-resolution.js'
 
@@ -739,17 +739,24 @@ describe('[COMP:api/custom-llm-endpoints] subscription credential boundaries', (
     await expect(pool.resolve('dashscope')).rejects.toThrow('deployment provider key')
   })
 
-  it('blocks direct probes and legacy primary profiles without contacting an endpoint', async () => {
-    const profile = fallbackRuntime({ apiKey: key })
-    const fetchFn = vi.fn<typeof fetch>()
-    const input = { baseUrl: profile.baseUrl, apiKey: key, modelId: profile.modelId }
-    await expect(probeCustomLlmEndpoint(input, { fetchFn })).rejects.toMatchObject({ code: 'endpoint_auth_failed' })
-    await expect(probeCustomLlmVision(input, { fetchFn })).resolves.toBe(false)
+  it.each([tokenPlanBaseUrl, 'https://gateway.example/v1'])('probes and runs %s without a built-in plan', async baseUrl => {
+    const profile = fallbackRuntime({ baseUrl, apiKey: key, modelId: 'qwen3.7-plus' })
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(toolSse())
+      .mockResolvedValueOnce(visionSse('red')).mockResolvedValueOnce(textSse())
+    await expect(probeCustomLlmEndpoint(profile, { fetchFn })).resolves.toMatchObject({ supportsTools: true, supportsVision: true })
     const store = { getRuntimeSystem: vi.fn().mockResolvedValue(profile) } as unknown as WorkspaceCustomLlmEndpointStore
-    await expect(createWorkspaceCustomLlmResolver(store, { fetchFn })({
+    const route = await createWorkspaceCustomLlmResolver(store, { fetchFn })({
       workspaceId: profile.workspaceId, requestedModel: customLlmAlias(profile.id),
-    })).rejects.toMatchObject({ code: 'endpoint_auth_failed' })
-    expect(fetchFn).not.toHaveBeenCalled()
+    })
+    expect(route?.routeKind).toBe('custom')
+    await drain(route!.provider.stream({ model: route!.selector, systemPrompt: '', messages: [{ role: 'user', content: 'hi' }] }))
+    expect(fetchFn).toHaveBeenCalledTimes(3)
+    for (const [url, init] of fetchFn.mock.calls) {
+      expect(url).toBe(`${baseUrl}/chat/completions`)
+      expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${key}`)
+      expect(JSON.parse(init?.body as string).model).toBe(profile.modelId)
+      expect(init?.redirect).toBe('error')
+    }
   })
 })
 
@@ -842,8 +849,8 @@ describe('[COMP:api/custom-llm-endpoints] subscription quota fallback', () => {
   it('does not use an incompatible target, run in background, or chain a failed backup', async () => {
     for (const [enabled, backup, calls] of [
       [true, { ...paid, modelId: 'other' }, 1],
-      [true, { ...paid, apiKey: 'sk-sp-fictional' }, 1],
-      [true, { ...paid, baseUrl: codingPlanBaseUrl, apiKey: 'sk-sp-other' }, 1],
+      [true, { ...paid, apiKey: 'sk-sp-fictional' }, 2],
+      [true, { ...paid, baseUrl: codingPlanBaseUrl, apiKey: 'sk-sp-other' }, 2],
       [true, { ...paid, apiKey: ' plan ' }, 1],
       [true, { ...paid, apiKey: null }, 1],
       [false, paid, 1], [true, paid, 2],
