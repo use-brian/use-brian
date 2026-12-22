@@ -1578,6 +1578,8 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         await vi.waitFor(() => expect(delivered.join('\n')).toMatch(/can't show the result in this chat|group is not approved for workspace replies/i),
           { timeout: 15_000 })
         expect(modelCalls).toHaveLength(0)
+        expect(backgroundCalls).toHaveLength(0)
+        expect(knowledgeStoreStartedAt).toBeUndefined()
         expect(knowledgeFieldIds).toHaveLength(0)
         expect(knowledgeReplyTargets).toEqual([])
         await vi.waitFor(async () => {

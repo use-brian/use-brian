@@ -1414,6 +1414,11 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   if (audienceEnvelope && !audienceEnvelope.allowed) {
     throw new DeliveryAudienceUnverifiedError(audienceEnvelope.detail, audienceEnvelope.diagnostic, audienceEnvelope)
   }
+  // A Public input label is not permission to answer from a workspace
+  // recording. Require a live group binding even after approval is removed.
+  if (params.recording?.policy.destination === 'workspace' && audienceEnvelope?.source !== 'binding') {
+    throw new DeliveryAudienceUnverifiedError('unbound')
+  }
   const groupInput = audienceEnvelope?.allowed
     ? groupInputCeiling(audienceEnvelope.groupCeiling ?? audienceEnvelope.ceiling, assistant.clearance) : undefined
   const unapprovedGroup = audienceEnvelope?.allowed === true && audienceEnvelope.source === 'public'
