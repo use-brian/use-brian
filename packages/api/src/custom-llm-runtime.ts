@@ -343,7 +343,7 @@ export async function probeCustomLlmVision(
   }
 }
 
-/** Billing follows the current call. Notices and analytics remember each
+/** Billing follows the current call. Analytics remember each
  * destination that served output during this turn. */
 export type ProfileFallbackState = {
   serving?: 'primary' | EndpointFallbackEvent['destination']
@@ -442,7 +442,7 @@ export type WorkspaceCustomLlmResolver = (params: {
   allowDefault?: boolean
   allowAnyDefault?: boolean
   allowManagedRoutes?: boolean
-  /** Only web and channel replies can announce a switch and bill each call.
+  /** Only interactive web and channel replies may use profile fallback.
    * Other lanes must leave this off. See docs/qwen-quota-fallback.md. */
   allowFailureFallback?: boolean
 }) => Promise<ResolvedWorkspaceCustomLlm | null>

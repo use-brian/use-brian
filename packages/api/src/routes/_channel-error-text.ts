@@ -1,4 +1,3 @@
-import type { ProfileFallbackState } from '../custom-llm-runtime.js'
 import { SourceProtocolError } from '@use-brian/brian-app/connector'
 import { isDeliveryAudienceUnverifiedError } from '../context-scope/delivery-authority.js'
 import { CONTEXT_VERIFICATION_UNAVAILABLE_MESSAGE, deliveryVerificationReadFailure, isAudienceCheckoutUnavailable } from '../context-scope/delivery-failure.js'
@@ -33,27 +32,6 @@ export const CUSTOM_MODEL_IMAGE_REJECTION =
  */
 export const CUSTOM_MODEL_IMAGE_FALLBACK_NOTICE =
   'This workspace routes its models to an endpoint that cannot read images, so a built-in Brian model answered this message.'
-
-/**
- * Report each destination without disclosing endpoint names or provider
- * diagnostics to channel participants. Keep the legacy notice codes so
- * existing web clients can still localize the announcement.
- */
-export function createFallbackNotices(state?: ProfileFallbackState) {
-  let customAnnounced = false, deploymentAnnounced = false
-  return () => {
-    const notices: { code: string; message: string }[] = []
-    if (state?.customProfileId && !customAnnounced) {
-      customAnnounced = true
-      notices.push({ code: 'custom_model_quota_fallback', message: 'This turn used a custom fallback model. API charges may apply.' })
-    }
-    if (state?.deployment && !deploymentAnnounced) {
-      deploymentAnnounced = true
-      notices.push({ code: 'custom_model_endpoint_fallback', message: 'This turn used the deployment provider as a fallback. Normal usage charges apply.' })
-    }
-    return notices
-  }
-}
 
 /**
  * Safe refusal for an immutable channel session whose Team or Project is no

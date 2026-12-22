@@ -196,7 +196,6 @@ import type { ConnectorStore } from '../db/connector-store.js'
 import { sanitizeDeliveryText, getToolDisplayName, stripFollowUps, stripCommentThreadReplyTag, resolveCharter, renderCharterBlock, charterMission, recordingIdFromAnchorKey } from '@use-brian/shared'
 import { loadDecisionPlaybookContext } from '../decision-learning/playbook-context.js'
 import {
-  createFallbackNotices,
   CUSTOM_MODEL_IMAGE_FALLBACK_NOTICE,
   CUSTOM_MODEL_IMAGE_REJECTION,
   sourceProtocolErrorText,
@@ -7837,7 +7836,6 @@ export function createNativeChatRuntime({ resolveCodingPlan, resolveTokenPlan, .
         // Tool executions arrive as `tool_start` per call and ONE `tool_result`
         // per batch; the batch's wall-clock is what the turn waited for.
         let toolBatchStartedAt: number | null = null
-        const takeFallbackNotices = createFallbackNotices(preparedModel.profileFallback)
         let completedForMetering=false
         const reportUsageError = options.analytics?.logEvent.bind(options.analytics)
         const originalUsageIdentity = { userId: user.id, assistantId: assistant.id, sessionId: session.id }
@@ -8249,9 +8247,6 @@ export function createNativeChatRuntime({ resolveCodingPlan, resolveTokenPlan, .
               await presentation.releaseCurrent()
             } else await releasePresentationIfFull()
           } else if (!nativeTranscriptAuthority && !fallbackReply) await assertDeliveryAudience()
-          // Announce on the first admitted event, even if a later tool round
-          // fails and the turn never reaches turn_complete.
-          for (const notice of takeFallbackNotices()) sendEvent('notice', notice)
           researchObserver?.observe(event)
           bufferedOutput.observe(event, provenance)
 

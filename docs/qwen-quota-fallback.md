@@ -15,7 +15,7 @@ Each destination can receive conversation history, attachments and tool results 
 
 ## When Brian switches
 
-Each chat model call starts on the primary. If it fails before output, Brian tries the selected custom profile, then the deployment provider if enabled. Unconfigured or unavailable destinations are skipped. The second switch requires another eligible failure. Brian never follows a backup's own policy. A tool follow-up starts on the primary again with the conversation history. A fallback response triggers a notice.
+Each chat model call starts on the primary. If it fails before output, Brian tries the selected custom profile, then the deployment provider if enabled. Unconfigured or unavailable destinations are skipped. The second switch requires another eligible failure. Brian never follows a backup's own policy. A tool follow-up starts on the primary again with the conversation history. Chat replies do not include a notice when a profile fallback is used.
 
 Eligible failures are recognized [subscription allocation exhaustion](https://www.alibabacloud.com/help/en/model-studio/error-code) (hour, week or month), HTTP 429 after provider retries, and HTTP 500, 502 or 503. Network failures, timeouts (including 504), empty responses, cancellation, access or configuration errors, invalid requests or models and context overflow do not trigger a switch. Brian does not replay partial text, reasoning or tool calls.
 

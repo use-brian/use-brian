@@ -890,7 +890,6 @@ describe('[COMP:api/custom-llm-endpoints] deployment fallback', () => {
     // The resolved Brian serving alias travels through untouched, so the
     // platform side routes the tier it would have served anyway.
     expect(managedSpy.mock.calls[0]?.[0]?.model).toBe('gemini-max')
-    // What the turn owner reads to announce, log, and bill the turn.
     expect(resolved.fallback).toMatchObject({ serving: 'deployment', deployment: { reason: 'http_status', status: 503 } })
     expect(resolved.providerKeySource).toBe('platform')
     const worker = primaryWorkerRuntime(resolved)!

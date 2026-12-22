@@ -125,7 +125,6 @@ import {
   ChannelPlanRequiredError,
   ChannelTurnIncompleteError,
   CONTEXT_NOT_AVAILABLE_MESSAGE,
-  createFallbackNotices,
   CUSTOM_MODEL_IMAGE_FALLBACK_NOTICE,
   CUSTOM_MODEL_IMAGE_REJECTION,
 } from './_channel-error-text.js'
@@ -2386,7 +2385,6 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   // assistant row, so its receipt must never attach to an intermediate tool call.
   // Errors during the stamp are logged after delivery has already happened.
   let terminalQuestion: ChannelQuestion | undefined
-  const takeFallbackNotices = createFallbackNotices(preparedModel.profileFallback)
   let terminalDeliveryStarted = false
   let terminalDeliveryFailed = false
   const sendResponseAndStampChannelId = async (text: string, documents?: OutgoingDocument[], attachReceipt = true, workflowPreview = false): Promise<void> => {
@@ -2397,8 +2395,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     const telegram = telegramDispatch()
     if (!telegram?.assertCurrent) await assertDeliveryAudience()
     abortController.signal.throwIfAborted()
-    // Channels carry notices inline, including on recovery and multipart replies.
-    const pendingNotice = imageFallbackNotice ?? (takeFallbackNotices().map(n => n.message).join('\n') || null)
+    const pendingNotice = imageFallbackNotice
     imageFallbackNotice = null
     const actions = questionBinding ? channelQuestionActions(questionBinding, terminalQuestion) : undefined
     // A later chunk's refusal may follow a successful first send. Only a

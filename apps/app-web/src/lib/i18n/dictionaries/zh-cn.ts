@@ -2130,8 +2130,6 @@ export const zhCN: Dictionary = {
     noticePostReplyAuthorityChanged: "回复已保存。由于访问权限变更，部分后续处理已停止。下一条消息将使用当前权限。",
     noticeBudgetDowngraded: "本月额度已用罄，重置前将以标准模型运作。",
     noticeCustomModelImageFallback: "此工作区的模型端点无法读取图片，因此本则消息由 Brian 内置模型回答。",
-    noticeCustomModelQuotaFallback: "本次回复使用了自定义备用模型，可能产生 API 费用。",
-    noticeCustomModelEndpointFallback: "本次回复改用部署环境的供应商，按正常用量计费。",
     noticeDismiss: "关闭",
     pendingQuestion: {
       heading: "需要您的补充",
@@ -4351,7 +4349,7 @@ export const zhCN: Dictionary = {
         fallbackOff: "关闭",
         fallbackUnavailable: "请添加另一个图片支持兼容且已验证的模型配置。",
         fallbackHint: "每次聊天调用先使用主模型。仅在输出前遇到订阅额度耗尽或 HTTP 429、500、502、503 时，才会尝试已启用的备用模型。超时或空回复不会切换。",
-        fallbackConsent: "备用供应商将收到对话内容，可能产生费用。使用备用模型时，Brian 会通知你。请仅在供应商允许此用途时启用。",
+        fallbackConsent: "备用供应商将收到对话内容，可能产生费用。请仅在供应商允许此用途时启用。",
         fallbackEnable: "启用备用模型",
         deploymentFallback: "使用部署环境的供应商作为备用",
         deploymentFallbackHint: "默认关闭。即使未选择自定义备用模型，Brian 仍会在最后尝试此供应商。",

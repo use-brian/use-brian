@@ -2174,9 +2174,6 @@ export const en = {
       "You've used this month's credit allowance. Running on the standard model until it resets.",
     noticeCustomModelImageFallback:
       "This workspace's model endpoint can't read images, so a built-in Brian model answered this message.",
-    noticeCustomModelQuotaFallback: "This turn used a custom fallback model. API charges may apply.",
-    noticeCustomModelEndpointFallback:
-      "This turn used the deployment provider as a fallback. Normal usage charges apply.",
     noticeDismiss: "Dismiss",
     // askQuestion suspend-resume — inline answer surface shown when the
     // assistant pauses to ask a clarifying question. See
@@ -4610,7 +4607,7 @@ export const en = {
         fallbackOff: "Off",
         fallbackUnavailable: "Add another verified profile with compatible image support.",
         fallbackHint: "Each chat call starts with the primary model. Brian tries enabled fallbacks only for exhausted subscription quota or HTTP 429, 500, 502 or 503 before output starts. Timeouts and empty replies do not switch providers.",
-        fallbackConsent: "The fallback provider will receive the conversation and may charge for usage. Brian will notify you when a fallback is used. Enable only if your provider permits this use.",
+        fallbackConsent: "The fallback provider will receive the conversation and may charge for usage. Enable only if your provider permits this use.",
         fallbackEnable: "Enable fallback",
         deploymentFallback: "Use deployment provider as fallback",
         deploymentFallbackHint: "Off by default. Brian tries this provider last, even if no custom fallback is selected.",

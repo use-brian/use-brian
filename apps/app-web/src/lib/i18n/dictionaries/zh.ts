@@ -2125,8 +2125,6 @@ export const zh: Dictionary = {
     noticePostReplyAuthorityChanged: "回覆已儲存。由於存取權限變更，部分後續處理已停止。下一則訊息將使用目前的權限。",
     noticeBudgetDowngraded: "本月額度已用罄，重置前將以標準模型運作。",
     noticeCustomModelImageFallback: "此工作區的模型端點無法讀取圖片，因此本則訊息由 Brian 內建模型回答。",
-    noticeCustomModelQuotaFallback: "本次回覆使用了自訂備用模型，可能產生 API 費用。",
-    noticeCustomModelEndpointFallback: "本次回覆改用部署環境的供應商，依一般用量計費。",
     noticeDismiss: "關閉",
     pendingQuestion: {
       heading: "需要您的補充",
@@ -4391,7 +4389,7 @@ export const zh: Dictionary = {
         fallbackOff: "關閉",
         fallbackUnavailable: "請新增另一個圖片支援相容且已驗證的模型設定。",
         fallbackHint: "每次聊天呼叫先使用主要模型。僅在輸出前遇到訂閱額度耗盡或 HTTP 429、500、502、503 時，才會嘗試已啟用的備用模型。逾時或空白回覆不會切換。",
-        fallbackConsent: "備用供應商將收到對話內容，可能產生費用。使用備援時，Brian 會通知你。請僅在供應商允許此用途時啟用。",
+        fallbackConsent: "備用供應商將收到對話內容，可能產生費用。請僅在供應商允許此用途時啟用。",
         fallbackEnable: "啟用備援",
         deploymentFallback: "使用部署環境的供應商作為備援",
         deploymentFallbackHint: "預設關閉。即使未選擇自訂備用模型，Brian 仍會在最後嘗試此供應商。",

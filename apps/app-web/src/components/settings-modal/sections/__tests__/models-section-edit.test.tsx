@@ -195,7 +195,8 @@ describe("[COMP:app-web/models-settings] workspace tier routing", () => {
       vi.mocked(confirmDialog).mockResolvedValueOnce(true);
       await act(async () => toggle.click());
       expect(confirmDialog).toHaveBeenCalledWith(expect.objectContaining({ description: t.fallbackConsent }));
-      expect(t.fallbackConsent).toMatch(/receive the conversation.*charge.*notify/i);
+      expect(t.fallbackConsent).toMatch(/receive the conversation.*charge.*provider permits/i);
+      expect(t.fallbackConsent).not.toMatch(/notify|notification/i);
       expect(setProfileFallback).toHaveBeenCalledWith("ws-1", profile.selector, { fallbackProfileId: null, useDeployment: true });
     } finally { await act(async () => root.unmount()); container.remove(); }
   });

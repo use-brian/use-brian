@@ -2130,9 +2130,6 @@ export const ja: Dictionary = {
       "今月のクレジット枠を使い切ったため、リセットまでスタンダードモデルで動作しています。",
     noticeCustomModelImageFallback:
       "このワークスペースのモデルエンドポイントは画像を読み取れないため、このメッセージには Brian の標準モデルが回答しました。",
-    noticeCustomModelQuotaFallback: "今回の応答にカスタムの代替モデルを使用しました。API 料金が発生する場合があります。",
-    noticeCustomModelEndpointFallback:
-      "サーバーのプロバイダーに切り替えました。通常の利用料金が適用されます。",
     noticeDismiss: "閉じる",
     pendingQuestion: {
       heading: "確認させてください",
@@ -4404,7 +4401,7 @@ export const ja: Dictionary = {
         fallbackOff: "オフ",
         fallbackUnavailable: "画像対応に互換性のある検証済みプロファイルを追加してください。",
         fallbackHint: "毎回主モデルから開始し、出力前に契約の利用枠超過または HTTP 429、500、502、503 が発生した場合のみ、有効な代替モデルを試します。タイムアウトや空の応答では切り替えません。",
-        fallbackConsent: "代替プロバイダーに会話が送信され、料金が発生する場合があります。代替モデルの使用時には Brian が通知します。プロバイダーが許可する場合のみ有効にしてください。",
+        fallbackConsent: "代替プロバイダーに会話が送信され、料金が発生する場合があります。プロバイダーが許可する場合のみ有効にしてください。",
         fallbackEnable: "代替モデルを有効にする",
         deploymentFallback: "サーバー設定のプロバイダーを代替に使う",
         deploymentFallbackHint: "初期設定はオフです。カスタムの代替モデルが未選択でも、このプロバイダーを最後に試します。",

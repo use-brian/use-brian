@@ -24,7 +24,7 @@ function scripted(name: string, ...scripts: (StreamChunk | Error)[][]) {
 }
 
 describe('[COMP:providers/endpoint-fallback] per-call policy', () => {
-  it.each([429, 500, 502, 503])('tries custom then deployment for %s, announcing only real output', async status => {
+  it.each([429, 500, 502, 503])('tries custom then deployment for %s, recording only the serving destination', async status => {
     const primary = scripted('primary', [start, http(status)])
     const custom = scripted('custom', [start, http(503)])
     const deployment = scripted('deployment', answer('deployment'))
