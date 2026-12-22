@@ -366,6 +366,7 @@ export function whatsappCloudRoutes(options: WhatsAppCloudRouteOptions): Router 
               fileStore: options.fileStore,
               channelType: 'whatsapp',
               channelId: incoming.channelId,
+              isGroupChat: incoming.isGroupChat,
               userId: channelUserId,
               assistant,
               file: { buffer: Buffer.from(media.data), mime: media.mimeType, fileName: incoming.mediaName ?? 'image' },

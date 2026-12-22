@@ -627,7 +627,7 @@ export function discordRoutes(options: DiscordRouteOptions): Router {
       }
     }))
     const userContentBlocks = await buildDownloadedChannelContent(incoming.text, downloads, {
-      fileStore: options.fileStore, channelType: 'discord', channelId, userId: channelUserId, assistant,
+      fileStore: options.fileStore, channelType: 'discord', channelId, userId: channelUserId, assistant, isGroupChat: incoming.isGroupChat,
     })
     if (!userContentBlocks.length && !params.workflowCallback) return
 

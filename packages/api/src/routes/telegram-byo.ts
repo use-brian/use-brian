@@ -2270,6 +2270,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
           fileStore: params.fileStore,
           channelType: 'telegram',
           channelId: incoming.channelId,
+          isGroupChat: incoming.isGroupChat,
           userId: channelUserId,
           assistant,
           file,

@@ -12,6 +12,7 @@ import type { FileStore } from '@use-brian/core/files/types.js'
 import type { ContentBlock } from '@use-brian/agent-runtime/providers/types.js'
 import type { IncomingFile } from '@use-brian/channels'
 import { findOrCreateSession } from '../db/sessions.js'
+import type { LinkedFeishuSessionPrincipal } from '../workspace-access/session-create-admission.js'
 
 export type CacheInboundImageInput = {
   fileStore: FileStore
@@ -20,6 +21,8 @@ export type CacheInboundImageInput = {
    *  user id; telegram BYO: the channel user id). */
   channelType: string
   channelId: string
+  isGroupChat?: boolean
+  linkedFeishu?: LinkedFeishuSessionPrincipal
   userId: string
   assistant: { id: string; workspaceId?: string | null }
   file: { buffer: Buffer; mime: string; fileName: string }
@@ -43,12 +46,17 @@ export async function cacheInboundImage(input: CacheInboundImageInput): Promise<
   try {
     // Idempotent pre-resolve of the turn's own session (same key the pipeline
     // uses) — `file_cache.session_id` is NOT NULL.
-    const session = await findOrCreateSession({
+    const address = {
       assistantId: input.assistant.id,
       userId: input.userId,
       channelType: input.channelType,
       channelId: input.channelId,
-    })
+      ...(input.isGroupChat ? { providerGroup: true } : {}),
+    }
+    // An image can be the first DM. Do not pre-empt linked department admission.
+    const session = input.linkedFeishu && !input.isGroupChat
+      ? await findOrCreateSession({ ...address, workspaceId }, input.linkedFeishu)
+      : await findOrCreateSession(address)
     const cached = await input.fileStore.cache({
       sessionId: session.id,
       fileName: input.file.fileName,

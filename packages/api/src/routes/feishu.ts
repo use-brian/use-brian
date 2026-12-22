@@ -1143,6 +1143,11 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
                 // The session's own channel_id: a topic reply keys its session
                 // on the thread scope, not the chat (unified-sessions §4.6).
                 channelId: sessionChannelId,
+                isGroupChat: incoming.isGroupChat,
+                linkedFeishu: !incoming.isGroupChat && params.claimedLink?.linkedAtGeneration ? {
+                  accountLinkId: params.claimedLink.id, linkedAtGeneration: params.claimedLink.linkedAtGeneration,
+                  linkedAssistantId: params.claimedLink.assistantId, providerUserId: incoming.userId, integrationId: params.integrationId,
+                } : undefined,
                 userId: channelUserId,
                 assistant,
                 file: { buffer, mime, fileName: file.name },

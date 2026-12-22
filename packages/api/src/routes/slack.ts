@@ -1719,6 +1719,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
               fileStore: params.fileStore,
               channelType: 'slack',
               channelId: params.sessionChannelId,
+              isGroupChat: incoming.isGroupChat,
               // MUST match what processChannelMessage below passes as
               // `userId` — the cache row's session is an idempotent
               // find of the turn's own session, and a mismatch would

@@ -27,6 +27,17 @@ function baseInput(store: ReturnType<typeof makeStore>) {
 describe('[COMP:api/channel-file-cache] cacheInboundImage', () => {
   beforeEach(() => vi.clearAllMocks())
 
+  it('uses the original Feishu link only for a DM, and preserves the group flag on per-sender sessions', async () => {
+    mockSession.mockResolvedValue({ id: 'session' } as never)
+    const linkedFeishu = { accountLinkId: 'link', linkedAtGeneration: '123.456', linkedAssistantId: null,
+      providerUserId: 'ou_sender', integrationId: 'integration' }
+    const input = { ...baseInput(makeStore()), channelType: 'feishu', linkedFeishu }
+    await cacheInboundImage(input)
+    expect(mockSession).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'ws_1' }), linkedFeishu)
+    await cacheInboundImage({ ...input, isGroupChat: true })
+    expect(mockSession).toHaveBeenLastCalledWith(expect.objectContaining({ providerGroup: true }))
+  })
+
   it('caches an image as a data URL, workspace-shared, keyed to the pipeline session', async () => {
     mockSession.mockResolvedValue({ id: 'sess-1' } as never)
     const store = makeStore()

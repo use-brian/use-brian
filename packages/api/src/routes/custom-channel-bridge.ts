@@ -1050,6 +1050,7 @@ export function customChannelBridgeRoutes(options: CustomChannelBridgeRouteOptio
                 fileStore: options.fileStore,
                 channelType: 'custom',
                 channelId: peerId,
+                isGroupChat: incoming.isGroupChat,
                 userId: channelUserId,
                 assistant,
                 file: { buffer: bytes, mime: item.mime, fileName: item.name },

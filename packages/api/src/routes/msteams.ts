@@ -394,7 +394,7 @@ export function msteamsRoutes(options: MsTeamsRouteOptions): Router {
       }
     }))
     const userContentBlocks = await buildDownloadedChannelContent(incoming.text, downloads, {
-      fileStore: options.fileStore, channelType: 'msteams', channelId, userId: channelUserId, assistant,
+      fileStore: options.fileStore, channelType: 'msteams', channelId, userId: channelUserId, assistant, isGroupChat: incoming.isGroupChat,
     })
     if (!userContentBlocks.length) return
 
