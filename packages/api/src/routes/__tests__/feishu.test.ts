@@ -1388,7 +1388,7 @@ describe('[COMP:api/feishu-route] bridge route', () => {
       assistantId: linkAssistantId,
       provider: 'feishu',
       providerId: 'ou_sender',
-      providerMetadata: expect.objectContaining({ brand: 'feishu', channelId: 'oc_chat' }),
+      providerMetadata: expect.objectContaining({ brand: 'feishu', channelId: 'oc_chat', integrationId: 'integration-1', chatType: 'p2p' }),
     }))
     expect(mocks.mergeShadowUser).toHaveBeenCalledWith(
       'linked-user-1',
@@ -1609,7 +1609,7 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     'passes native workflow callback %s with the original message and sender identity', async data => {
       mocks.resolveChannelUser.mockImplementation(async (_store, _provider, sender) => ({ user: { id: `resolved:${sender}` }, isIdentified: true }))
       const dispatcher = { dispatch: vi.fn() }
-      const { app } = setup({ route: { channelUserStore: {} as never, workflowEventDispatcher: dispatcher as never } })
+      const { app, integrationStore } = setup({ route: { channelUserStore: {} as never, workflowEventDispatcher: dispatcher as never } })
       for (const sender of ['intruder', 'ou_sender']) {
         await request(app).post('/internal/feishu/interaction').set('X-Connector-Secret', 'shared-secret').send({
           channelId: CHANNEL_ROW_ID, interaction: { messageId: 'om_workflow', chatId: 'oc_chat',
@@ -1622,6 +1622,7 @@ describe('[COMP:api/feishu-route] bridge route', () => {
           interactionScope: expect.objectContaining({ integrationId: CHANNEL_ROW_ID, senderId: sender }),
         })))
       }
+      expect(integrationStore.mergeConfigSystem).not.toHaveBeenCalled()
       expect(mocks.claimChannelEvent).not.toHaveBeenCalled()
       expect(mocks.api.updateCard).not.toHaveBeenCalled()
       expect(dispatcher.dispatch).not.toHaveBeenCalled()

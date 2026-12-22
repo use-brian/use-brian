@@ -702,7 +702,8 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
     if (!feishuUserAllowed(config, eventMessage.senderId)) return
     if (!actionData && !workflowCallback && !await claimChannelEvent(channelRowId, eventMessage.messageId)) return
 
-    await persistFeishuSeenChat(
+    // Card callbacks use a synthetic group envelope even in a private chat.
+    if (!actionData && !workflowCallback) await persistFeishuSeenChat(
       options.integrationStore,
       integration.id,
       eventMessage.chatId,
@@ -763,6 +764,8 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
               provider: 'feishu',
               providerId: incoming.userId,
               providerMetadata: {
+                integrationId: integration.id,
+                chatType: eventMessage.chatType,
                 channelId: incoming.channelId,
                 displayName: incoming.senderDisplay ?? null,
                 brand: credentials.brand,

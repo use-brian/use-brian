@@ -11911,6 +11911,11 @@ export const zh: Dictionary = {
         commands: "機器人指令",
         addOverride: "為對話指派助理",
         conversationId: "對話 ID",
+        feishuSearch: "搜尋成員、群組或聊天 ID",
+        feishuPrivate: "私訊",
+        feishuGroup: "群組",
+        feishuLinkHint: "成員在與此機器人的私訊中綁定 Brian 帳號後，即可依姓名搜尋。",
+        feishuEmpty: "沒有符合的聊天。",
         useConversationId: "使用 ID {id}",
       },
       deliveryAudience: {

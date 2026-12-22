@@ -12035,6 +12035,11 @@ export const zhCN: Dictionary = {
         commands: "机器人指令",
         addOverride: "为对话分配助理",
         conversationId: "对话 ID",
+        feishuSearch: "搜索成员、群聊或聊天 ID",
+        feishuPrivate: "私聊",
+        feishuGroup: "群聊",
+        feishuLinkHint: "成员在与此机器人的私聊中绑定 Brian 账号后，即可按姓名搜索。",
+        feishuEmpty: "没有匹配的聊天。",
         useConversationId: "使用 ID {id}",
       },
       deliveryAudience: {

@@ -884,7 +884,7 @@ export function ChannelDetail({
   const nameInput = useRef<HTMLInputElement>(null);
   const renameButton = useRef<HTMLButtonElement>(null);
   const [attachAssistantId, setAttachAssistantId] = useState("");
-  const [attachSurface, setAttachSurface] = useState("");
+  const [destination, setDestination] = useState<{ id: string; memberId?: string }>({ id: "" });
   const [routingBusy, setRoutingBusy] = useState(false);
   const [routingError, setRoutingError] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -946,6 +946,38 @@ export function ChannelDetail({
   const canOverride = canManageRouting && (channel.channelType !== "whatsapp" || channel.integrationProvider === "cloud_api")
     && channel.channelType !== "wechat" && channel.channelType !== "custom";
   const selectedOverride = assistantItems.has(attachAssistantId) ? attachAssistantId : null;
+  // Only use the current bot's observed private chats. A group or an unlinked
+  // DM must never borrow a member name, even if the two snapshots disagree.
+  const feishuChats = useMemo(() => {
+    if (!canManageRouting || channel.channelType !== "feishu") return;
+    const members = new Map(channel.feishuPrivateChats?.map((row) => [row.chatId, row]));
+    const chats = new Map<string, SearchableSelectItem & { memberId?: string }>();
+    const labelCounts = new Map<string, number>();
+    for (const { chatId, chatTitle, chatType } of channel.config?.seenChats ?? []) {
+      const member = chatType === "p2p" ? members.get(chatId) : undefined;
+      const label = member?.name.trim() || (chatType === "group" && chatTitle) || chatId;
+      const badge = chatType === "group" ? copy.feishuGroup
+        : chatType === "p2p" ? copy.feishuPrivate : undefined;
+      chats.set(chatId, { value: chatId, label, badge, memberId: member?.memberId });
+      labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+    }
+    // Keep duplicate names distinguishable on the selected trigger as well
+    // as in the list. Long provider IDs can share the same visible prefix.
+    for (const item of chats.values()) {
+      if (item.badge && (labelCounts.get(item.label) ?? 0) > 1) {
+        item.badge += " · " + item.value.slice(-6);
+      } else if (item.label !== item.value) {
+        item.hint = item.value;
+      }
+    }
+    return chats;
+  }, [canManageRouting, channel.channelType, channel.config?.seenChats, channel.feishuPrivateChats, copy]);
+  // Pin the reviewed binding across revalidation, including unlink or relink.
+  const attachSurface = feishuChats?.get(destination.id.trim())?.memberId === destination.memberId
+    ? destination.id : "";
+  const validSurface = feishuChats && !feishuChats.has(attachSurface.trim())
+    ? FEISHU_CHAT_ID.test(attachSurface.trim()) : Boolean(attachSurface.trim());
+
   const assistantName = defaultRoute ? assistantItems.get(defaultRoute.assistantId) : undefined;
   const isEmail = channel.channelType === "email";
   const isCloud = channel.channelType === "whatsapp" && channel.integrationProvider === "cloud_api";
@@ -1045,11 +1077,13 @@ export function ChannelDetail({
     if (!assistantId || !assistantItems.has(assistantId)) return;
     if (surface === "" || (surface === null && assistantId === defaultRoute?.assistantId)) return;
     void changeRouting(async () => {
-      const saved = await attachChannelAssistant(workspaceId, channel.id, assistantId, surface);
+      const saved = surface && destination.memberId
+        ? await attachChannelAssistant(workspaceId, channel.id, assistantId, surface, undefined, destination.memberId)
+        : await attachChannelAssistant(workspaceId, channel.id, assistantId, surface);
       await onRoutingChanged(saved);
       if (surface !== null) {
         setAttachAssistantId("");
-        setAttachSurface("");
+        setDestination({ id: "" });
       }
     });
   }
@@ -1493,13 +1527,17 @@ export function ChannelDetail({
                     <h4 className="mb-1 text-sm font-semibold">{tr.chatOverrides}</h4>
                     {overrides.map((route) => {
                       const surfaceId = route.externalSurfaceId!;
-                      const name = surfaceNames.get(surfaceId);
+                      const chat = feishuChats?.get(surfaceId);
+                      const name = chat?.label ?? surfaceNames.get(surfaceId);
                       return (
                         <div key={route.id} className="border-b border-border py-1">
                           <div className="flex min-w-0 items-center gap-1.5">
                             <MessagesSquare className="size-4 shrink-0 text-muted-foreground" aria-hidden />
                             <div className="min-w-0 flex-1 py-1">
-                              <p className="truncate text-sm font-medium" title={name ?? surfaceId}>{name ?? surfaceId}</p>
+                              <div className="flex min-w-0 items-center gap-2">
+                                <p className="truncate text-sm font-medium" title={name ?? surfaceId}>{name ?? surfaceId}</p>
+                                {chat?.badge && <span className="shrink-0 text-xs text-muted-foreground">{chat.badge}</span>}
+                              </div>
                               <p className="truncate text-xs text-muted-foreground" title={assistantItems.get(route.assistantId)}>
                                 {assistantItems.get(route.assistantId)}
                               </p>
@@ -1525,8 +1563,11 @@ export function ChannelDetail({
                           {copy.addOverride}
                           <ChevronDown className="size-3.5 shrink-0 group-open:rotate-180" aria-hidden />
                         </summary>
+                        {feishuChats && <p className="mb-2 text-xs text-muted-foreground">{copy.feishuLinkHint}</p>}
                         <div className="flex flex-col gap-2 pb-2 @min-[31rem]:flex-row @min-[31rem]:items-center">
-                          <SurfaceInput channel={channel} value={attachSurface} onChange={setAttachSurface} disabled={routingBusy} />
+                          <SurfaceInput channel={channel} value={attachSurface} disabled={routingBusy}
+                            feishuChats={feishuChats}
+                            onChange={(id) => setDestination({ id, memberId: feishuChats?.get(id.trim())?.memberId })} />
                           <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
                             <div className="min-w-0 flex-1 basis-28">
                               {assistantPicker(selectedOverride, tr.chatOverrides, (id) => setAttachAssistantId(id ?? ""))}
@@ -1536,7 +1577,7 @@ export function ChannelDetail({
                               variant="ghost"
                               size="sm"
                               onClick={() => assign(selectedOverride, attachSurface.trim())}
-                              disabled={!selectedOverride || !attachSurface.trim() || routingBusy}
+                              disabled={!selectedOverride || !validSurface || routingBusy}
                               className="shrink-0 px-2 text-sm"
                             >
                               {tr.attachSubmit}
@@ -1814,6 +1855,8 @@ function RoutingModelPicker({
   );
 }
 
+const FEISHU_CHAT_ID = /^oc_[A-Za-z0-9]+$/;
+
 /**
  * Surface picker for assistant routing. Use the provider's seen-chat catalog
  * when available. Non-Telegram providers also accept an exact destination ID.
@@ -1824,11 +1867,13 @@ function RoutingModelPicker({
  */
 function SurfaceInput({
   channel,
+  feishuChats,
   value,
   onChange,
   disabled,
 }: {
   channel: Channel;
+  feishuChats?: ReadonlyMap<string, SearchableSelectItem>;
   value: string;
   onChange: (v: string) => void;
   disabled: boolean;
@@ -1838,6 +1883,7 @@ function SurfaceInput({
   const isTelegram = channel.channelType === "telegram";
 
   const surfaceItems = useMemo<SearchableSelectItem[] | null>(() => {
+    if (feishuChats?.size) return Array.from(feishuChats.values());
     const seen = channel.config?.seenChats ?? [];
     if (seen.length === 0) return null;
     const items: SearchableSelectItem[] = [];
@@ -1866,7 +1912,7 @@ function SurfaceInput({
       }
     }
     return items;
-  }, [channel.config?.seenChats, tr]);
+  }, [channel.config?.seenChats, feishuChats, tr]);
 
   if (surfaceItems !== null) {
     const items = value && !surfaceItems.some((item) => item.value === value)
@@ -1880,11 +1926,15 @@ function SurfaceInput({
           items={items}
           disabled={disabled}
           className="max-md:min-h-11"
-          aria-label={tr.attachSurfacePlaceholder}
-          placeholder={tr.attachSurfacePlaceholder}
-          searchPlaceholder={tr.attachSurfaceSearchPlaceholder}
+          popupClassName={feishuChats ? "max-md:[&_[role=option]]:min-h-11 max-md:[&_input]:text-base" : undefined}
+          aria-label={feishuChats ? tr.detail.feishuSearch : tr.attachSurfacePlaceholder}
+          placeholder={feishuChats ? tr.detail.feishuSearch : tr.attachSurfacePlaceholder}
+          searchPlaceholder={feishuChats ? tr.detail.feishuSearch : tr.attachSurfaceSearchPlaceholder}
+          searchValue={Boolean(feishuChats)}
+          emptyMessage={feishuChats ? tr.detail.feishuEmpty : undefined}
           onCreate={isTelegram ? undefined : onChange}
-          createLabel={(id) => format(tr.detail.useConversationId, { id })}
+          createLabel={(id) => feishuChats && !FEISHU_CHAT_ID.test(id)
+            ? null : format(tr.detail.useConversationId, { id })}
         />
       </div>
     );

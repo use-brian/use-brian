@@ -74,6 +74,7 @@ import {
 } from '../whatsapp/cloud-managed-groups-client.js'
 import {
   listChannelsForWorkspace,
+  listFeishuPrivateChatsForRouting,
   getChannelForUser,
   updateChannel,
   deleteChannel,
@@ -250,6 +251,7 @@ const updateSchema = z.object({
 }).strict()
 
 const attachSchema = z.object({
+  feishuMemberId: z.string().uuid().optional(),
   assistantId: z.string().uuid(),
   externalSurfaceId: z.string().min(1).max(200).nullish(),
   modelAlias: z.enum(['standard', 'pro', 'max']).optional(),
@@ -464,6 +466,25 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
       return null
     }
     return channel
+  }
+
+  // Project names on the response only. loadIntegrations also feeds config
+  // writes, and the ordinary channel config is visible to other members.
+  async function presentChannels(
+    userId: string, workspaceId: string, role: string,
+    channels: Channel[], integrations: Map<string, ChannelIntegration>,
+  ) {
+    const ids = channels.filter(c => c.channelType === 'feishu' && c.status === 'active'
+      && integrations.get(c.id)?.config.seenChats?.some(chat => chat.chatType === 'p2p')).map(c => c.id)
+    const chats = ids.length && (role === 'owner' || role === 'admin')
+      ? await listFeishuPrivateChatsForRouting(userId, workspaceId, ids)
+      : []
+    return channels.map(c => {
+      const serialized = serializeChannel(c, integrations.get(c.id))
+      const names = chats.filter(chat => chat.channelId === c.id)
+      if (names.length) serialized.feishuPrivateChats = names.map(({ chatId, memberId, name }) => ({ chatId, memberId, name }))
+      return serialized
+    })
   }
 
   /**
@@ -820,7 +841,7 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
     const channels = await listChannelsForWorkspace(userId, workspaceId)
     const integrations = await loadIntegrations(userId, workspaceId)
     res.json({
-      channels: channels.map((c) => serializeChannel(c, integrations.get(c.id))),
+      channels: await presentChannels(userId, workspaceId, role, channels, integrations),
     })
   })
 
@@ -923,7 +944,7 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
     const channel = await loadChannel(userId, workspaceId, channelId, res)
     if (!channel) return
     const integrations = await loadIntegrations(userId, workspaceId)
-    res.json({ channel: serializeChannel(channel, integrations.get(channelId)) })
+    res.json({ channel: (await presentChannels(userId, workspaceId, role, [channel], integrations))[0] })
   })
 
   router.get('/workspaces/:workspaceId/channels/:channelId/whatsapp-cloud/groups', async (req, res) => {
@@ -1072,7 +1093,7 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
       return
     }
     const integrations = await loadIntegrations(userId, workspaceId)
-    res.json({ channel: serializeChannel(updated, integrations.get(channelId)) })
+    res.json({ channel: (await presentChannels(userId, workspaceId, role, [updated], integrations))[0] })
   })
 
   // Reviewed historical release is separate from ordinary recorder confirmation.
@@ -1295,7 +1316,7 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
         config: merged,
         ...(parsed.data.deliveryAudienceBindings !== undefined ? { replaceDeliveryAudienceBindings: true } : {}),
       })
-      res.json({ channel: serializeChannel(channel, updated) })
+      res.json({ channel: (await presentChannels(userId, workspaceId, role, [channel], new Map([[channelId, updated]])))[0] })
     } catch (err) {
       console.error('[channels] config update failed:', err)
       res.status(500).json({ error: 'Failed to update channel config' })
@@ -2777,6 +2798,14 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
     if (!channel) return
 
     try {
+      const { feishuMemberId, externalSurfaceId, assistantId } = parsed.data
+      if (feishuMemberId) {
+        // Revalidate the named selection. Never silently save it as a manual ID.
+        const current = channel.channelType === 'feishu' && externalSurfaceId
+          && (await listFeishuPrivateChatsForRouting(userId, workspaceId, [channelId], assistantId))
+            .some(chat => chat.chatId === externalSurfaceId && chat.memberId === feishuMemberId)
+        if (!current) { res.status(409).json({ error: 'Could not attach assistant' }); return }
+      }
       const attached = await attachAssistant(userId, {
         channelId,
         assistantId: parsed.data.assistantId,
