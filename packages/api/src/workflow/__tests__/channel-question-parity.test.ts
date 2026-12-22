@@ -143,7 +143,7 @@ describe('scoped workflow question authorization compatibility', () => {
     expect(await f.deliver({ authorizeDeliveryAudience: authorize }, scopeEvidence)).toEqual({ status: 'delivered', channelType: 'whatsapp', channelId: f.params.channelId, messageId: 'posted' })
     expect(authorize).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'workspace', assistantId: 'assistant', userId: 'actor', channelType: 'whatsapp', channelId: f.params.channelId, channelIntegrationId: 'integration', recipientType: undefined, scopeEvidence })
     expect(f.integrationStore.getCredentialsForAssistantIntegrationSystem).toHaveBeenCalledExactlyOnceWith('workspace', 'assistant', 'integration', 'whatsapp', f.params.channelId)
-    expect(findOrCreateSession).toHaveBeenCalledExactlyOnceWith({ assistantId: 'assistant', userId: 'actor', channelType: 'whatsapp', channelId: f.params.channelId })
+    expect(findOrCreateSession).toHaveBeenCalledExactlyOnceWith({ assistantId: 'assistant', userId: 'actor', channelType: 'whatsapp', channelId: f.params.channelId, providerGroup: false })
     expect(addSessionMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: 'session', role: 'assistant', content: [{ type: 'text', text: expect.stringContaining('Where?') }] }))
     expect(f.store.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ workspaceId: 'workspace', assistantId: 'assistant', userId: 'actor', integrationId: 'integration', channelId: f.params.channelId, response: { toolName: 'pinned_answer', arguments: { version: 7 }, answerField: 'answer' } }))
     expect(createWhatsAppAdapter).toHaveBeenCalledExactlyOnceWith({ connectorUrl: 'http://connector', connectorSecret: 'secret', connectionId: 'account' })
