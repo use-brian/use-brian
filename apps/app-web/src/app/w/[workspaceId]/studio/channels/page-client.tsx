@@ -32,7 +32,8 @@
  */
 
 import { ChannelRecordingsPanel } from "@/components/channels/channel-recordings";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useT } from "@/lib/i18n/client";
 import { format } from "@/lib/i18n/format";
 import { cn } from "@/lib/utils";
@@ -42,6 +43,7 @@ import { buildManifest } from "@/components/slack-setup-inline";
 import { buildTeamsAppPackage } from "@/lib/teams-app-package";
 import { WorkspaceConnectorToolList } from "@/components/connectors/connector-tool-governance";
 import { OFFICIAL_CONNECTOR_TOOLS } from "@use-brian/shared/builtin-connectors";
+import { channelIdentityFor } from "@use-brian/shared";
 import { ConnectorIcon } from "@/components/connectors/connector-icon";
 import {
   availableRowKey,
@@ -67,6 +69,8 @@ import {
 import { deploymentCapabilities, isHostedEdition } from "@/lib/edition";
 import { modelTierPlanGateApplies } from "@/lib/plan-gate";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Switch } from "@/components/ui/switch";
 import {
   API_URL,
   listChannels,
@@ -105,10 +109,13 @@ import {
 } from "@/lib/api/channels";
 import type { StudioAssistantSummary } from "@/lib/api/studio";
 import { BackButton } from "@/components/ui/back-button";
+import { Button } from "@/components/ui/button";
 import { RailSurfaceSkeleton } from "@/components/chrome/surface-skeleton";
 import { isPhoneViewport } from "@/lib/viewport";
 import { useChannelsData } from "./use-channels-data";
 import { DeliveryAudienceSection } from "./delivery-audience-section";
+import { ChannelMessagePreview } from "./channel-message-preview";
+import { ChannelReactionSetting, ChannelSettingHelp, ChannelSettingRow, ConfigToggle } from "./channel-settings-controls";
 import {
   probeEmailInboxes,
   createEmailInbox,
@@ -137,15 +144,25 @@ import { DISPLAY_API_URL } from "@/lib/display-api-url";
 import {
   Bot,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Ellipsis,
   ExternalLink,
   KeyRound,
   MessageCircle,
+  MessagesSquare,
+  Mail,
   Pencil,
-  SmilePlus,
-  UsersRound,
+  Plus,
+  Settings2,
+  Shield,
+  Terminal,
+  Unplug,
+  UserRound,
   X,
 } from "lucide-react";
 import { Dialog } from "@base-ui/react/dialog";
+import { Tabs } from "@base-ui/react/tabs";
 
 // Slack manifest's `request_url` must be a syntactically valid URL — Slack
 // posts a verification challenge to it. Our slack route returns the challenge
@@ -194,28 +211,14 @@ const FEISHU_CHANNEL_EVENTS = [
 ] as const;
 const FEISHU_CARD_CALLBACK = "card.action.trigger";
 
-// Glyphs for channel types without a dedicated brand mark. WhatsApp was
-// dropped from the product UI; legacy rows still in the backend fall back to a
-// generic glyph rather than rendering blank.
-const PLATFORM_GLYPH: Partial<Record<Channel["channelType"], string>> = {
-  slack: "#",
-  email: "@",
-  wechat: "微",
-  custom: "∞",
-};
-
 /**
- * Platform mark for a channel row — Telegram and Discord get brand SVGs;
- * WhatsApp, Microsoft Teams and Feishu the shared brand icons
- * (`ConnectorIcon`, same as the Events rail); legacy/unknown types fall
- * back to a dot.
+ * Reuse the channel provider marks from the Events rail.
  */
 function ChannelTypeIcon({ type }: { type: Channel["channelType"] }) {
-  if (type === "telegram" || type === "discord" || type === "slack") return <ConnectorIcon connectorId={type} />;
-  if (type === "whatsapp") return <ConnectorIcon connectorId="whatsapp" />;
-  if (type === "msteams") return <ConnectorIcon connectorId="msteams" />;
-  if (type === "feishu") return <ConnectorIcon connectorId="feishu" />;
-  return <>{PLATFORM_GLYPH[type] ?? "•"}</>;
+  if (type === "email") return <Mail size={18} aria-hidden />;
+  if (type === "wechat") return <MessagesSquare size={18} aria-hidden />;
+  if (type === "custom") return <Unplug size={18} aria-hidden />;
+  return <ConnectorIcon connectorId={type} />;
 }
 
 /** Status pill — shared by the detail headers (Connectors/Events parity). */
@@ -336,6 +339,8 @@ export default function StudioChannelsPage() {
   // panel and Back returns to the rail. Inert on `md+`.
   const [detailOpen, setDetailOpen] = useState(false);
   const detailRef = useRef<HTMLDivElement>(null);
+  const railRef = useRef<HTMLElement>(null);
+  const linkedChannelRef = useRef<string | null>(null);
   // The available platform whose inline connect form is open. Pinned so the
   // row survives its own first connect while the form shows a one-time
   // success screen (webhook URL, pairing code); cleared on Done.
@@ -345,6 +350,7 @@ export default function StudioChannelsPage() {
 
   // A workspace switch drops the selection and returns to the rail.
   useEffect(() => {
+    linkedChannelRef.current = null;
     setSelected(null);
     setDetailOpen(false);
     setPinnedPlatform(null);
@@ -354,22 +360,31 @@ export default function StudioChannelsPage() {
     setDetailOpen(true);
     requestAnimationFrame(() => {
       detailRef.current?.scrollIntoView({ block: "start" });
+      if (isPhoneViewport()) detailRef.current?.focus({ preventScroll: true });
+    });
+  }, []);
+
+  const returnToRail = useCallback(() => {
+    setDetailOpen(false);
+    requestAnimationFrame(() => {
+      const rail = railRef.current;
+      const row = rail?.querySelector<HTMLButtonElement>('button[aria-current="true"]');
+      (row ?? rail)?.focus();
     });
   }, []);
 
   // A shared link (`?channel=<id>`, e.g. the WeChat staff link) opens that
   // channel's detail once its row is visible; access is still decided by the
   // server for everything the detail does.
-  const linkedChannelRef = useRef<string | null>(null);
   useEffect(() => {
     if (typeof window === "undefined") return;
     const requested = new URLSearchParams(window.location.search).get("channel");
-    if (!requested || linkedChannelRef.current === requested) return;
+    if (!requested || linkedChannelRef.current === `${activeId}:${requested}`) return;
     if (!channels?.some((c) => c.id === requested)) return;
-    linkedChannelRef.current = requested;
+    linkedChannelRef.current = `${activeId}:${requested}`;
     setSelected(requested);
     revealDetail();
-  }, [channels, revealDetail]);
+  }, [activeId, channels, revealDetail]);
   // Assistant email inboxes (agentmail.md). Null while probing; a 503 probe
   // means no email provider is configured server-side — the email tab and
   // inbox affordances then stay hidden (the dark contract).
@@ -462,8 +477,9 @@ export default function StudioChannelsPage() {
         delete next[channelId];
         return next;
       });
+      if (isPhoneViewport()) returnToRail();
     },
-    [updateChannels, updateRouting],
+    [returnToRail, updateChannels, updateRouting],
   );
 
   const tr = t.studioPage.channels;
@@ -490,10 +506,6 @@ export default function StudioChannelsPage() {
     }
   }, [pinnedPlatform, selKey]);
 
-  const platformLabel = (type: Channel["channelType"]): string =>
-    (tr.platforms as Partial<Record<Channel["channelType"], string>>)[type] ??
-    type;
-
   function railRowButton(row: (typeof railOrder)[number]) {
     const isSel = selKey === row.key;
     const isChannel = row.kind === "channel";
@@ -501,7 +513,7 @@ export default function StudioChannelsPage() {
       ? row.channel.displayName
       : tr.add.platform[row.platform];
     const subtitle = isChannel
-      ? platformLabel(row.channel.channelType)
+      ? tr.platforms[row.channel.channelType]
       : tr.availableSubtitle;
     const iconType = isChannel ? row.channel.channelType : row.platform;
     // Available rows carry no status dot: nothing is connected yet.
@@ -520,13 +532,13 @@ export default function StudioChannelsPage() {
           }}
           aria-current={isSel ? "true" : undefined}
           className={cn(
-            "flex w-full items-center gap-2.5 rounded-md px-2 py-2.5 md:py-1.5 text-left text-sm transition-colors",
+            "flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors md:min-h-10",
             isSel
               ? "bg-muted font-medium text-foreground"
               : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
           )}
         >
-          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+          <span aria-hidden className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground">
             <ChannelTypeIcon type={iconType} />
           </span>
           <span className="min-w-0 flex-1">
@@ -535,12 +547,13 @@ export default function StudioChannelsPage() {
               {subtitle}
             </span>
           </span>
-          {dot && (
+          {isChannel && dot && (
             <span
-              aria-hidden
+              aria-label={tr.status[row.channel.status]}
+              role="img"
               className={cn(
                 "h-1.5 w-1.5 shrink-0 rounded-full",
-                dot === "attention" ? "bg-amber-500" : "bg-primary",
+                dot === "attention" ? "bg-amber-500" : "bg-emerald-600 dark:bg-emerald-400",
               )}
             />
           )}
@@ -596,21 +609,18 @@ export default function StudioChannelsPage() {
         </div>
       ) : (
         /* ── Master-detail: status-grouped rail + selected channel panel ── */
-        <div className="flex flex-col gap-6 md:flex-row">
+        <div className="mx-auto grid w-full max-w-6xl overflow-clip rounded-xl border border-border bg-card md:grid-cols-[minmax(10rem,12.5rem)_minmax(0,1fr)]">
           <aside
             className={cn(
-              "w-full md:w-64 shrink-0 self-start",
+              "min-w-0 bg-muted/25 px-2.5 py-3 md:border-r md:border-border md:py-5",
               detailOpen && "max-md:hidden",
             )}
           >
-            <nav aria-label={tr.railAriaLabel} className="flex flex-col gap-3">
+            <nav ref={railRef} tabIndex={-1} aria-label={tr.railAriaLabel} className="flex flex-col gap-4">
               {railGroups.map((g) => (
                 <div key={g.id}>
-                  <div className="flex items-center gap-1.5 px-2 pb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  <div className="px-2.5 pb-1 text-xs font-medium text-muted-foreground">
                     {groupLabels[g.id]}
-                    <span className="font-normal text-muted-foreground/50">
-                      {g.rows.length}
-                    </span>
                   </div>
                   <ul className="flex flex-col gap-0.5">
                     {g.rows.map(railRowButton)}
@@ -619,17 +629,9 @@ export default function StudioChannelsPage() {
                     <button
                       type="button"
                       onClick={() => setAddOpen(true)}
-                      className="mt-1 flex w-full items-center gap-2 rounded-md border border-dashed border-border px-2 py-2 text-left text-xs font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:bg-muted/60 hover:text-foreground min-h-11 sm:min-h-0"
+                      className="mt-1 flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground md:min-h-8"
                     >
-                      <span
-                        aria-hidden
-                        className="grid h-7 w-7 shrink-0 grid-cols-2 gap-0.5 rounded-md bg-muted p-1.5"
-                      >
-                        <span className="rounded-[1px] bg-current opacity-70" />
-                        <span className="rounded-[1px] bg-current opacity-45" />
-                        <span className="rounded-[1px] bg-current opacity-45" />
-                        <span className="rounded-[1px] bg-current opacity-70" />
-                      </span>
+                      <Plus className="size-4 shrink-0" aria-hidden />
                       <span>
                         {format(tr.moreChannels, {
                           count: String(hiddenAvailable.length),
@@ -645,22 +647,23 @@ export default function StudioChannelsPage() {
           {/* Detail — the selected channel's management panel. */}
           <div
             ref={detailRef}
-            className={cn("min-w-0 flex-1", !detailOpen && "max-md:hidden")}
+            tabIndex={-1}
+            className={cn("min-w-0 scroll-mt-12 px-3 py-3 sm:px-4 md:p-5 lg:p-7", !detailOpen && "max-md:hidden")}
           >
-            <div className="mb-3 md:hidden">
+            <div className="mb-3 border-b border-border pb-1 md:hidden">
               <BackButton
                 label={tr.backToList}
-                onClick={() => setDetailOpen(false)}
-                className="min-h-8 max-sm:min-h-11"
+                onClick={returnToRail}
+                className="max-md:min-h-11"
               />
             </div>
             {!sel ? (
-              <div className="rounded-lg border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
+              <div className="px-4 py-8 text-center text-sm text-muted-foreground">
                 {tr.selectPrompt}
               </div>
             ) : sel.kind === "available" ? (
               <AvailableChannelPanel
-                key={sel.platform}
+                key={`${activeId}:${sel.platform}`}
                 platform={sel.platform}
                 workspaceId={activeId}
                 assistants={assistants}
@@ -677,7 +680,7 @@ export default function StudioChannelsPage() {
               />
             ) : (
               <ChannelDetail
-                key={sel.channel.id}
+                key={`${activeId}:${sel.channel.id}`}
                 workspaceId={activeId}
                 channel={sel.channel}
                 routing={routing[sel.channel.id] ?? []}
@@ -687,6 +690,17 @@ export default function StudioChannelsPage() {
                 canManageAudiences={myRole === "owner" || myRole === "admin"}
                 canManageRouting={myRole === "owner" || myRole === "admin"}
                 onUpdated={onChannelUpdated}
+                onLinkedWhatsAppChatChanged={(enabled) => {
+                  updateChannels((prev) => prev.map((channel) => {
+                    if (channel.id !== sel.channel.id || enabled === channel.enabledCapabilities.includes("chat")) return channel;
+                    return {
+                      ...channel,
+                      enabledCapabilities: enabled
+                        ? [...channel.enabledCapabilities, "chat"]
+                        : channel.enabledCapabilities.filter((capability) => capability !== "chat"),
+                    };
+                  }));
+                }}
                 onRoutingChanged={(saved) => {
                   if (!saved) return refreshRouting(sel.channel.id);
                   // The write returns the actual routing row, including the retained model.
@@ -801,17 +815,16 @@ function AvailableChannelPanel({
   );
 }
 
-/**
- * The selected channel's management panel — the master-detail right pane.
- * Header (platform mark, click-to-edit name, status pill), clearance +
- * capabilities, the per-platform bot-behavior config, assistant routing, and
- * disconnect.
- *
- * The name is `channels.display_name` — the workspace's own label, seeded from
- * the platform on connect (Slack team name, Telegram bot username, …). It is
- * editable here through the same `PATCH .../channels/:id` that carries
- * clearance and capabilities; the platform-side bot name is untouched.
- */
+type ChannelDetailTab = "reply" | "access" | "routing" | "identity";
+
+const DETAIL_ICON_BUTTON = "inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50 md:size-8 [@media(pointer:coarse)]:size-11";
+const DETAIL_BUTTON = "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-sm font-medium hover:bg-muted disabled:opacity-50 md:min-h-8 [@media(pointer:coarse)]:min-h-11";
+const DETAIL_DISCLOSURE = "group border-t border-border pt-1 [&_summary::-webkit-details-marker]:hidden";
+const DETAIL_SUMMARY = "flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md py-2 text-sm font-medium hover:text-foreground md:min-h-8 [@media(pointer:coarse)]:min-h-11";
+const ACCESS_PICKER = "min-h-11 min-w-11 w-fit max-w-full border-transparent bg-transparent px-1.5 whitespace-normal text-muted-foreground hover:bg-muted focus-visible:border-transparent focus-visible:bg-muted max-md:text-sm md:min-h-8 md:min-w-8 md:text-sm dark:bg-transparent dark:focus-visible:bg-muted data-[size=sm]:h-auto *:data-[slot=select-value]:line-clamp-none *:data-[slot=select-value]:block *:data-[slot=select-value]:wrap-anywhere *:data-[slot=select-value]:text-end";
+const CHANNEL_SELECT_POPUP = "w-max min-w-0 max-w-[min(var(--available-width),calc(100vw_-_1rem))] [&_[data-slot=select-item]>*:first-child]:block [&_[data-slot=select-item]>*:first-child]:min-w-0 [&_[data-slot=select-item]>*:first-child]:shrink [&_[data-slot=select-item]>*:first-child]:wrap-anywhere [&_[data-slot=select-item]>*:first-child]:whitespace-normal";
+
+/** The selected channel's settings, scoped by workspace and channel id. */
 export function ChannelDetail({
   workspaceId,
   channel,
@@ -822,6 +835,7 @@ export function ChannelDetail({
   canManageAudiences = false,
   canManageRouting = false,
   onUpdated,
+  onLinkedWhatsAppChatChanged,
   onRoutingChanged,
   onDeleted,
   emailInbox = null,
@@ -842,32 +856,40 @@ export function ChannelDetail({
   canManageAudiences?: boolean;
   canManageRouting?: boolean;
   onUpdated: (c: Channel) => void;
+  onLinkedWhatsAppChatChanged?: (enabled: boolean) => void;
   onRoutingChanged: (saved?: ChannelAssistant) => void | Promise<void>;
   onDeleted: (channelId: string) => void;
   emailInbox?: EmailInbox | null;
   onEmailChanged?: () => void | Promise<void>;
 }) {
   const t = useT();
+  const tr = t.studioPage.channels;
+  const copy = tr.detail;
+  const [tab, setTab] = useState<ChannelDetailTab>("reply");
+  const [visitedTabs, setVisitedTabs] = useState<ChannelDetailTab[]>(["reply"]);
+  // These panels share their provider's draft and mutation state with Reply.
+  const [accessSlot, setAccessSlot] = useState<HTMLDivElement | null>(null);
+  const [routingSlot, setRoutingSlot] = useState<HTMLDivElement | null>(null);
   const [saving, setSaving] = useState(false);
-  // `boolean | "clearanceTooHigh"` — distinguish the (403 RLS WITH CHECK)
-  // case so the inline message can explain *why* a save was rejected. The
-  // server returns `error: 'clearance_exceeds_member_tier'` for this; any
-  // other failure falls back to the generic saveError copy.
-  const [saveError, setSaveError] = useState<
-    boolean | "clearanceTooHigh" | "renameNotAllowed"
-  >(false);
+  // Keep any save failure next to the control that needs attention.
+  const [accessError, setAccessError] = useState<string | null>(null);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
   // Header rename. The panel is keyed by channel id upstream, so this state is
   // per-channel by construction; the draft is seeded when the user opens the
   // editor rather than mirrored from the prop, so an in-flight edit survives
   // an unrelated refresh of the channel row.
   const [renaming, setRenaming] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
+  const nameInput = useRef<HTMLInputElement>(null);
+  const renameButton = useRef<HTMLButtonElement>(null);
   const [attachAssistantId, setAttachAssistantId] = useState("");
   const [attachSurface, setAttachSurface] = useState("");
   const [routingBusy, setRoutingBusy] = useState(false);
   const [routingError, setRoutingError] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState(false);
+  const disconnectInFlight = useRef(false);
   const [webhookCopyState, setWebhookCopyState] = useState<"idle" | "copied" | "error">("idle");
   const slackWebhookUrl = `${DISPLAY_API_URL}/webhook/slack/${channel.id}`;
   const slashCommandSyncInFlight = useRef(false);
@@ -877,7 +899,9 @@ export function ChannelDetail({
   >({ status: "idle" });
 
   async function onDisconnect(): Promise<void> {
-    const dc = t.studioPage.channels.disconnect;
+    if (disconnectInFlight.current) return;
+    disconnectInFlight.current = true;
+    const dc = tr.disconnect;
     const isWhatsAppCloud =
       channel.channelType === "whatsapp" && channel.integrationProvider === "cloud_api";
     const ok = await confirmDialog({
@@ -887,7 +911,10 @@ export function ChannelDetail({
       cancelLabel: dc.cancel,
       variant: "destructive",
     });
-    if (!ok) return;
+    if (!ok) {
+      disconnectInFlight.current = false;
+      return;
+    }
     setDeleting(true);
     setDeleteError(false);
     try {
@@ -904,10 +931,10 @@ export function ChannelDetail({
     } catch {
       setDeleteError(true);
       setDeleting(false);
+      disconnectInFlight.current = false;
     }
   }
 
-  const tr = t.studioPage.channels;
   const assistantItems = useMemo(
     () => new Map(assistants.map((a) => [a.id, a.name])),
     [assistants],
@@ -919,12 +946,34 @@ export function ChannelDetail({
   const canOverride = canManageRouting && (channel.channelType !== "whatsapp" || channel.integrationProvider === "cloud_api")
     && channel.channelType !== "wechat" && channel.channelType !== "custom";
   const selectedOverride = assistantItems.has(attachAssistantId) ? attachAssistantId : null;
+  const assistantName = defaultRoute ? assistantItems.get(defaultRoute.assistantId) : undefined;
+  const isEmail = channel.channelType === "email";
+  const isCloud = channel.channelType === "whatsapp" && channel.integrationProvider === "cloud_api";
+  const isLinkedWhatsApp = channel.channelType === "whatsapp" && !isCloud;
+  const identity = channelIdentityFor(channel.channelType, channel.integrationProvider);
+  // The WhatsApp identity proof is tied to the official number, which has no Studio row.
+  const hasIdentity = channel.channelType !== "whatsapp" && (identity.connect !== "unavailable" || identity.emailMatching);
+  const hasRouting = isEmail || canManageRouting || visibleRoutes.length > 0;
+  const replyPresentation = isEmail ? { label: copy.inbox, Icon: Mail }
+    : channel.channelType === "custom" ? { label: copy.bridge, Icon: Unplug }
+    : channel.channelType === "discord" ? { label: copy.discordMessages, Icon: Terminal }
+    : isCloud ? { label: copy.businessNumber, Icon: MessageCircle }
+    : { label: copy.replies, Icon: MessageCircle };
+  const tabs: { id: ChannelDetailTab; label: string; Icon: typeof Bot }[] = [
+    { id: "reply", ...replyPresentation },
+    { id: "access", label: copy.access, Icon: Shield },
+  ];
+  if (hasRouting) tabs.push({ id: "routing", label: isEmail ? copy.senderRules : copy.routing, Icon: Bot });
+  if (hasIdentity) tabs.push({ id: "identity", label: copy.identity, Icon: UserRound });
+  const activeTab = tabs.some(({ id }) => id === tab) ? tab : "reply";
 
   async function patch(
     p: Partial<Pick<Channel, "clearance" | "enabledCapabilities" | "displayName">>,
   ): Promise<boolean> {
+    const setError = p.displayName !== undefined ? setRenameError
+      : p.clearance !== undefined ? setAccessError : setImportError;
     setSaving(true);
-    setSaveError(false);
+    setError(null);
     try {
       onUpdated(await updateChannel(workspaceId, channel.id, p));
       return true;
@@ -933,14 +982,12 @@ export function ChannelDetail({
       // `error: 'clearance_exceeds_member_tier'`; pick that up so we can
       // explain *why* it failed instead of the generic "couldn't save".
       const msg = (e as Error).message;
-      setSaveError(
+      setError(
         msg.includes("clearance_exceeds_member_tier")
-          ? "clearanceTooHigh"
-          : // Belt-and-braces: the pencil is hidden for non-admins, so this
-            // only fires for a role that changed under a stale page.
-            msg.includes("rename_requires_admin")
-            ? "renameNotAllowed"
-            : true,
+          ? tr.clearanceTooHighError
+          : msg.includes("rename_requires_admin")
+            ? tr.rename.notAllowedError
+            : tr.saveError,
       );
       return false;
     } finally {
@@ -958,15 +1005,21 @@ export function ChannelDetail({
    */
   async function onRename(): Promise<void> {
     if (!canRename) {
-      setRenaming(false);
+      closeRename();
       return;
     }
     const next = nameDraft.trim();
     if (!next || next === channel.displayName) {
-      setRenaming(false);
+      closeRename();
       return;
     }
-    if (await patch({ displayName: next })) setRenaming(false);
+    if (await patch({ displayName: next })) closeRename();
+  }
+
+  function closeRename() {
+    setRenaming(false);
+    setRenameError(null);
+    renameButton.current?.focus();
   }
 
   async function changeRouting(change: () => Promise<void>) {
@@ -1001,7 +1054,7 @@ export function ChannelDetail({
     });
   }
 
-  function assistantPicker(value: string | null, label: string, onSelect: (next: string | null) => void) {
+  function assistantPicker(value: string | null, label: string, onSelect: (next: string | null) => void, inline = false) {
     return (
       <Select
         value={value}
@@ -1009,10 +1062,13 @@ export function ChannelDetail({
         disabled={routingBusy || !assistants.length}
         onValueChange={onSelect}
       >
-        <SelectTrigger aria-label={label} size="sm" className="w-full min-w-0 text-[16px] md:text-sm">
+        <SelectTrigger aria-label={label} size="sm" className={cn(
+          "min-h-11 w-full min-w-0 text-[16px] md:min-h-8 md:text-sm",
+          inline && "w-fit max-w-full border-transparent bg-transparent px-1.5 max-md:text-sm md:text-[13px] dark:bg-transparent",
+        )}>
           <SelectValue className="truncate" placeholder={tr.attachAssistantPlaceholder} />
         </SelectTrigger>
-        <SelectContent>
+        <SelectContent align="start" alignItemWithTrigger={false} className={CHANNEL_SELECT_POPUP}>
           {assistants.map((a) => (
             <SelectItem key={a.id} value={a.id}>{a.name}</SelectItem>
           ))}
@@ -1023,13 +1079,16 @@ export function ChannelDetail({
 
   function routeActions(route: ChannelAssistant) {
     return (
-      <div className="ml-auto flex items-center gap-2">
+      <div className="flex shrink-0 items-center gap-0.5">
         <RoutingModelPicker
           key={route.id}
           workspaceId={workspaceId}
-          channelId={channel.id}
           routing={route}
-          onUpdated={onRoutingChanged}
+          disabled={routingBusy}
+          onChange={(modelAlias) => changeRouting(async () => {
+            const saved = await updateChannelAssistant(workspaceId, channel.id, route.id, { modelAlias });
+            await onRoutingChanged(saved);
+          })}
         />
         <button
           type="button"
@@ -1038,9 +1097,11 @@ export function ChannelDetail({
             await detachChannelAssistant(workspaceId, channel.id, route.id);
             await onRoutingChanged();
           })}
-          className="inline-flex min-h-11 items-center rounded-md px-2 text-xs text-muted-foreground hover:bg-muted md:min-h-7"
+          title={tr.detach}
+          className="inline-flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50 md:size-8 [@media(pointer:coarse)]:size-11"
         >
-          {tr.detach}
+          <X className="size-3.5" aria-hidden />
+          <span className="sr-only">{tr.detach}</span>
         </button>
       </div>
     );
@@ -1062,413 +1123,442 @@ export function ChannelDetail({
 
   const ingestOn = channel.enabledCapabilities.includes("ingest");
   const statusActive = channel.status === "active";
+  const platform = tr.platforms[channel.channelType];
+  const hasGenericConfig = channel.integrationId && (
+    channel.channelType === "slack" ||
+    channel.channelType === "telegram" ||
+    channel.channelType === "discord" ||
+    channel.channelType === "feishu" ||
+    channel.channelType === "msteams" ||
+    channel.channelType === "wechat" ||
+    channel.channelType === "custom" ||
+    isCloud
+  );
+  const surfaceNames = new Map((channel.config?.seenChats ?? []).flatMap((chat) => {
+    const name = chat.chatTitle || chat.chatId;
+    return [
+      [chat.chatId, name] as const,
+      ...(chat.topics ?? []).map((topic) => [
+        chat.chatId + ":topic:" + topic.topicId,
+        name + " / " + (topic.name || topic.topicId),
+      ] as const),
+    ];
+  }));
+
+  const syncCommands = (
+    <div className="flex flex-wrap items-center gap-3">
+      <button
+        type="button"
+        onClick={() => void onSyncSlashCommands()}
+        disabled={slashCommandSyncState.status === "pending"}
+        className={DETAIL_BUTTON}
+      >
+        {slashCommandSyncState.status === "pending" ? tr.slashCommands.syncing : tr.slashCommands.sync}
+      </button>
+      {slashCommandSyncState.status === "success" ? (
+        <span className="text-xs text-muted-foreground" role="status">
+          {format(tr.slashCommands.success, {
+            commandCount: slashCommandSyncState.commandCount,
+            omittedCount: slashCommandSyncState.omittedCount,
+          })}
+        </span>
+      ) : slashCommandSyncState.status === "error" ? (
+        <span className="text-xs text-destructive" role="alert">{tr.slashCommands.error}</span>
+      ) : null}
+    </div>
+  );
 
   return (
-    <div className="space-y-4">
-      {/* Header — platform mark, name, platform line, status pill. */}
-      <div className="flex items-start gap-3">
+    <div className="min-w-0">
+      <header className="flex flex-wrap items-start gap-x-2.5 gap-y-2 sm:gap-x-3">
         <div
           aria-hidden
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-muted text-base font-medium text-muted-foreground"
+          className="grid size-10 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground sm:size-12 [&_svg]:size-6"
         >
           <ChannelTypeIcon type={channel.channelType} />
         </div>
-        <div className="min-w-0 flex-1">
-          {renaming ? (
-            <form
-              className="flex items-center gap-2"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void onRename();
-              }}
-            >
-              <input
-                type="text"
-                autoFocus={!isPhoneViewport()}
-                value={nameDraft}
-                onChange={(e) => setNameDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    e.preventDefault();
-                    setRenaming(false);
-                  }
-                }}
-                disabled={saving}
-                // Matches the route's zod cap (displayName: max 200).
-                maxLength={200}
-                placeholder={t.studioPage.channels.rename.placeholder}
-                aria-label={t.studioPage.channels.rename.placeholder}
-                className="min-w-0 flex-1 rounded-md border border-border bg-muted/50 px-2 py-1 text-[16px] md:text-[15px] font-semibold tracking-tight text-foreground placeholder:font-normal placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-50"
-              />
-              <button
-                type="submit"
-                disabled={saving || !nameDraft.trim()}
-                className="shrink-0 rounded-md bg-action px-2.5 py-1 text-[12px] font-medium text-action-foreground transition-colors hover:bg-action/80 disabled:pointer-events-none disabled:opacity-50"
-              >
-                {saving
-                  ? t.studioPage.channels.saving
-                  : t.studioPage.channels.rename.save}
-              </button>
-              <button
-                type="button"
-                onClick={() => setRenaming(false)}
-                disabled={saving}
-                className="shrink-0 rounded-md px-2 py-1 text-[12px] text-muted-foreground transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
-              >
-                {t.studioPage.channels.rename.cancel}
-              </button>
-            </form>
-          ) : (
-            <div className="flex min-w-0 items-center gap-1.5">
-              <h2 className="truncate text-[15px] font-semibold tracking-tight">
-                {channel.displayName}
-              </h2>
-              {canRename && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNameDraft(channel.displayName);
-                    setSaveError(false);
-                    setRenaming(true);
-                  }}
-                  aria-label={t.studioPage.channels.rename.action}
-                  title={t.studioPage.channels.rename.action}
-                  className="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                >
-                  <Pencil className="h-3.5 w-3.5" aria-hidden />
-                </button>
-              )}
-            </div>
-          )}
-          <p
-            className={cn(
-              "text-[12px] text-muted-foreground",
-              // The platform line is one word; the rename hint is a sentence
-              // and must wrap rather than clip.
-              renaming ? "mt-1" : "truncate",
+        <div className="min-w-[5rem] flex-1">
+          <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+            <h2 className="min-w-0 break-words text-lg font-semibold tracking-tight sm:text-xl">
+              {channel.displayName}
+            </h2>
+            <span className={cn(
+              "inline-flex items-center gap-1.5 text-xs font-medium",
+              statusActive ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400",
+            )}>
+              <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-current" />
+              {tr.status[channel.status]}
+            </span>
+          </div>
+          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+            <span>{platform}</span>
+            {channel.enabledCapabilities.length > 0 && (
+              <ul className="flex flex-wrap gap-x-2 gap-y-1 border-s border-border ps-2" aria-label={tr.capabilitiesLabel}>
+                {CAPABILITIES.filter((cap) => channel.enabledCapabilities.includes(cap)).map((cap) => (
+                  <li key={cap}>{tr.capability[cap]}</li>
+                ))}
+              </ul>
             )}
-          >
-            {renaming
-              ? t.studioPage.channels.rename.hint
-              : (t.studioPage.channels.platforms as Partial<Record<Channel["channelType"], string>>)[
-                  channel.channelType
-                ] ?? channel.channelType}
-          </p>
-        </div>
-        <span className={pillCls(statusActive ? "on" : "attention")}>
-          {t.studioPage.channels.status[channel.status]}
-        </span>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
-        <label className="flex items-center gap-2 text-sm">
-          <span className="text-muted-foreground">
-            {t.studioPage.channels.clearanceLabel}
-          </span>
-          <Select
-            items={CLEARANCES.map((c) => ({ value: c, label: t.studioPage.channels.clearance[c] }))}
-            value={channel.clearance}
-            disabled={saving}
-            onValueChange={(v) => {
-              if (v) void patch({ clearance: v as ChannelClearance });
-            }}
-          >
-            <SelectTrigger size="sm" className="text-[16px] md:text-sm">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {CLEARANCES.filter(
-                (c) =>
-                  // Disable tiers above the caller's own clearance. RLS would
-                  // reject the PATCH anyway (channels_workspace_member's
-                  // WITH CHECK); filtering avoids the failed round-trip.
-                  // Always include the channel's current value so a member
-                  // viewing a higher-tier channel (granted via clearance
-                  // upgrade) doesn't see an empty dropdown.
-                  clearanceRank(c) <= clearanceRank(myClearance) ||
-                  c === channel.clearance,
-              ).map((c) => (
-                <SelectItem key={c} value={c}>
-                  {t.studioPage.channels.clearance[c]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </label>
-
-        <div className="flex items-center gap-2 text-sm">
-          <span className="text-muted-foreground">
-            {t.studioPage.channels.capabilitiesLabel}
-          </span>
-          <div className="flex gap-1.5">
-            {CAPABILITIES.filter((cap) =>
-              channel.enabledCapabilities.includes(cap),
-            ).map((cap) => (
-              <span
-                key={cap}
-                className="text-xs px-2 py-0.5 rounded bg-muted text-muted-foreground"
-              >
-                {t.studioPage.channels.capability[cap]}
-              </span>
-            ))}
           </div>
         </div>
-
-        {saving && (
-          <span className="text-xs text-muted-foreground">
-            {t.studioPage.channels.saving}
-          </span>
-        )}
-        {saveError === "clearanceTooHigh" ? (
-          <span className="text-xs text-destructive">
-            {t.studioPage.channels.clearanceTooHighError}
-          </span>
-        ) : saveError === "renameNotAllowed" ? (
-          <span className="text-xs text-destructive">
-            {t.studioPage.channels.rename.notAllowedError}
-          </span>
-        ) : saveError ? (
-          <span className="text-xs text-destructive">
-            {t.studioPage.channels.saveError}
-          </span>
-        ) : null}
-      </div>
-
-      {channel.channelType === "slack" && (
-        <section className="min-w-0 rounded-lg border border-border p-4 space-y-2">
-          <h3 className="text-sm font-medium">{t.studioPage.channels.add.slackWebhookTitle}</h3>
-          <p className="text-xs text-muted-foreground">{t.studioPage.channels.add.slackWebhookHint}</p>
-          <code className="block rounded-md bg-muted px-2 py-1.5 text-xs font-mono break-all select-all">
-            {slackWebhookUrl}
-          </code>
-          <button
-            type="button"
-            onClick={async () => {
-              try {
-                await navigator.clipboard.writeText(slackWebhookUrl);
-                setWebhookCopyState("copied");
-              } catch {
-                setWebhookCopyState("error");
-              }
-            }}
-            className="min-h-11 rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted md:min-h-0"
-          >
-            {webhookCopyState === "copied" ? t.studioPage.channels.add.copied : t.studioPage.channels.add.copyWebhook}
-          </button>
-          {webhookCopyState === "error" && (
-            <p className="text-xs text-destructive" role="alert">{t.studioPage.channels.add.slackWebhookCopyError}</p>
-          )}
-        </section>
-      )}
-
-      {(channel.channelType === "telegram" || channel.channelType === "discord") &&
-        channel.integrationId && (
-          <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border px-4 py-3">
+        <div className="flex shrink-0">
+          {canRename && (
             <button
+              ref={renameButton}
               type="button"
-              onClick={() => void onSyncSlashCommands()}
-              disabled={slashCommandSyncState.status === "pending"}
-              className="rounded-md border border-border px-3 py-1.5 text-xs font-medium transition-colors hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
+              onClick={() => {
+                if (renaming) {
+                  if (!saving) closeRename();
+                  return;
+                }
+                setNameDraft(channel.displayName);
+                setRenameError(null);
+                setRenaming(true);
+                if (!isPhoneViewport()) requestAnimationFrame(() => nameInput.current?.focus());
+              }}
+              aria-label={tr.rename.action}
+              aria-expanded={renaming}
+              title={tr.rename.action}
+              className={DETAIL_ICON_BUTTON}
             >
-              {slashCommandSyncState.status === "pending"
-                ? t.studioPage.channels.slashCommands.syncing
-                : t.studioPage.channels.slashCommands.sync}
+              <Pencil className="size-4" aria-hidden />
             </button>
-            {slashCommandSyncState.status === "success" ? (
-              <span className="text-xs text-muted-foreground" role="status">
-                {format(t.studioPage.channels.slashCommands.success, {
-                  commandCount: slashCommandSyncState.commandCount,
-                  omittedCount: slashCommandSyncState.omittedCount,
-                })}
-              </span>
-            ) : slashCommandSyncState.status === "error" ? (
-              <span className="text-xs text-destructive" role="alert">
-                {t.studioPage.channels.slashCommands.error}
-              </span>
-            ) : null}
-          </div>
-        )}
-
-      {channel.channelType === "slack" && (
-        <label className="flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={ingestOn}
-            disabled={saving}
-            onChange={(e) =>
-              void patch({
-                enabledCapabilities: e.target.checked
-                  ? [...channel.enabledCapabilities, "ingest"]
-                  : channel.enabledCapabilities.filter((c) => c !== "ingest"),
-              })
-            }
-          />
-          <span>{t.studioPage.channels.ingestToggle}</span>
-        </label>
-      )}
-
-      {/* Custom bridge — live state card (polls while the panel is open),
-          the action surface, token rotation and bridge disconnect. */}
-      {channel.channelType === "custom" && (
-        <CustomBridgeSection workspaceId={workspaceId} channel={channel} />
-      )}
-
-      {channel.channelType === "telegram" && channel.integrationId && (
-        <ChannelRecordingsPanel workspaceId={workspaceId} channelId={channel.id} />
-      )}
-
-      {(channel.channelType === "slack" ||
-        channel.channelType === "telegram" ||
-        channel.channelType === "discord" ||
-        channel.channelType === "feishu" ||
-        channel.channelType === "custom" ||
-        (channel.channelType === "whatsapp" && channel.integrationProvider === "cloud_api")) &&
-        channel.integrationId && (
-          <ChannelConfigSection
-            workspaceId={workspaceId}
-            channel={channel}
-            canManageAuthority={canRename}
-            onUpdated={onUpdated}
-          />
-        )}
-
-      {channel.integrationId && channel.channelType !== "email" && (
-        <DeliveryAudienceSection
-          workspaceId={workspaceId}
-          channel={channel}
-          canManage={canManageAudiences}
-          onUpdated={onUpdated}
-        />
-      )}
-
-      {/* WhatsApp config — connection state (surfaces a phone-side logout) +
-          per-group ingest list + the replies (bot) section, like the other
-          channels' config sections. */}
-      {channel.channelType === "whatsapp" && channel.integrationProvider !== "cloud_api" && (
-        <WhatsappCardSection workspaceId={workspaceId} />
-      )}
-
-      {channel.channelType === "whatsapp" && channel.integrationProvider === "cloud_api" && (
-        <>
-          <div className="rounded-lg border border-border px-4 py-3 text-xs text-muted-foreground">
-            {t.studioPage.channels.add.whatsappCloudConnectedDetail}
-          </div>
-          <WhatsAppCloudChatSection
-            phoneNumber={channel.config?.whatsappDisplayPhoneNumber ?? null}
-          />
-          <WhatsAppCloudGroupsSection workspaceId={workspaceId} channelId={channel.id} />
-        </>
-      )}
-
-      {/* WeChat — the iLink bot limits, stated plainly on the connected card
-          (bot contact, DMs only, no history, one connection). */}
-      {channel.channelType === "wechat" && (
-        <div className="flex flex-col gap-1.5 rounded-lg border border-border px-4 py-3">
-          <div className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-            {t.studioPage.channels.wechat.limitsTitle}
-          </div>
-          <ul className="flex flex-col gap-1 text-xs text-muted-foreground list-disc pl-4">
-            <li>{t.studioPage.channels.wechat.limitContact}</li>
-            <li>{t.studioPage.channels.wechat.limitDmsOnly}</li>
-            <li>{t.studioPage.channels.wechat.limitNoHistory}</li>
-            <li>{t.studioPage.channels.wechat.limitSingleConnection}</li>
-          </ul>
-        </div>
-      )}
-
-      {/* Assistant inbox — address + the sender allowlist (fail-closed gate:
-          only these senders, plus workspace members, converse with the
-          assistant; everyone else lands in the brain + an attention card). */}
-      {channel.channelType === "email" && (
-        <EmailInboxSection
-          workspaceId={workspaceId}
-          channel={channel}
-          inbox={emailInbox}
-          assistants={assistants}
-          onChannelUpdated={onUpdated}
-          onChanged={async () => {
-            await onEmailChanged?.();
-            onRoutingChanged();
-          }}
-        />
-      )}
-
-      {channel.channelType !== "email" && (canManageRouting || visibleRoutes.length > 0) && (
-        <section className="flex min-w-0 flex-col gap-3 rounded-lg border border-border px-4 py-3" aria-busy={routingBusy}>
-          <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-            {tr.routingTitle}
-          </h3>
-          {(canManageRouting || defaultRoute) && (
-            <div className="flex flex-wrap items-end gap-2">
-              <div className="flex min-w-0 flex-1 basis-44 flex-col gap-1">
-                <span className="text-xs font-medium">{tr.add.defaultAssistantLabel}</span>
-                {canManageRouting
-                  ? assistantPicker(defaultRoute?.assistantId ?? null, tr.add.defaultAssistantLabel, (id) => assign(id, null))
-                  : defaultRoute && <span className="truncate text-sm">{assistantItems.get(defaultRoute.assistantId)}</span>}
-              </div>
-              {canManageRouting && defaultRoute && routeActions(defaultRoute)}
-            </div>
           )}
-          {(canOverride || overrides.length > 0) && (
-            <div className="flex flex-col gap-2 border-t border-border pt-3">
-              <h4 className="text-xs font-medium">{tr.chatOverrides}</h4>
-              {overrides.map((r) => (
-                <div key={r.id} className="flex flex-wrap items-center gap-2 text-sm">
-                  <span className="min-w-0 truncate font-medium">{assistantItems.get(r.assistantId)}</span>
-                  <span className="min-w-0 truncate text-xs text-muted-foreground">
-                    {channel.config?.seenChats?.flatMap((chat) => [
-                      { id: chat.chatId, name: chat.chatTitle || chat.chatId },
-                      ...(chat.topics ?? []).map((topic) => ({ id: chat.chatId + ":topic:" + topic.topicId, name: (chat.chatTitle || chat.chatId) + " / " + (topic.name || topic.topicId) })),
-                    ]).find((surface) => surface.id === r.externalSurfaceId)?.name ?? r.externalSurfaceId}
-                  </span>
-                  {canManageRouting && routeActions(r)}
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              type="button"
+              aria-label={copy.actions}
+              title={copy.actions}
+              aria-busy={deleting}
+              disabled={deleting}
+              className={DETAIL_ICON_BUTTON}
+            >
+              <Ellipsis className="size-5" aria-hidden />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent className="max-w-[calc(100vw-1rem)]">
+              <DropdownMenuItem
+                variant="destructive"
+                onClick={() => void onDisconnect()}
+                className="min-h-11 md:min-h-8 [@media(pointer:coarse)]:min-h-11"
+              >
+                <Unplug className="size-4" aria-hidden />
+                {tr.disconnect.cta}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </header>
+      {deleting && <p role="status" className="mt-2 text-sm text-muted-foreground">{tr.disconnect.confirming}</p>}
+      {deleteError && <p role="alert" className="mt-2 text-sm text-destructive">{tr.disconnect.error}</p>}
+      {renaming && canRename && (
+        <form
+          className="mt-4 space-y-2 rounded-lg border border-border p-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void onRename();
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && !saving) {
+              e.preventDefault();
+              closeRename();
+            }
+          }}
+        >
+          <p className="text-sm text-muted-foreground">{tr.rename.hint}</p>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <input
+              ref={nameInput}
+              value={nameDraft}
+              onChange={(e) => setNameDraft(e.target.value)}
+              disabled={saving}
+              maxLength={200}
+              placeholder={tr.rename.placeholder}
+              aria-label={tr.rename.placeholder}
+              className="min-h-11 min-w-0 flex-1 basis-36 rounded-lg border border-border bg-background px-2.5 py-1.5 text-[16px] focus:border-ring focus:outline-none md:min-h-8 md:text-sm"
+            />
+            <button type="button" onClick={closeRename} disabled={saving} className={DETAIL_BUTTON}>
+              {tr.rename.cancel}
+            </button>
+            <button type="submit" disabled={saving || !nameDraft.trim()} className={cn(DETAIL_BUTTON, "border-transparent bg-action text-action-foreground hover:bg-action/85")}>
+              {saving ? tr.saving : tr.rename.save}
+            </button>
+          </div>
+          {renameError && <p role="alert" className="text-sm text-destructive">{renameError}</p>}
+        </form>
+      )}
+
+      <Tabs.Root
+        value={activeTab}
+        onValueChange={(value) => {
+          const next = tabs.find(({ id }) => id === value)?.id;
+          if (!next) return;
+          setTab(next);
+          setVisitedTabs((prev) => prev.includes(next) ? prev : [...prev, next]);
+        }}
+        className="@container mt-4 min-w-0 sm:mt-5"
+      >
+        <Tabs.List aria-label={copy.navigation} className="flex min-w-0 gap-x-2.5 overflow-x-auto border-b border-border @min-[22rem]:gap-x-4 @min-[36rem]:gap-x-6">
+          {tabs.map(({ id, label, Icon }) => (
+            <Tabs.Tab
+              key={id}
+              value={id}
+              onFocus={(event) => {
+                const tabList = event.currentTarget.parentElement;
+                if (tabList && tabList.scrollWidth > tabList.clientWidth) {
+                  event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" });
+                }
+              }}
+              className="inline-flex min-h-11 min-w-11 shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 border-transparent py-2 text-start text-sm text-muted-foreground hover:text-foreground data-[active]:border-foreground data-[active]:font-semibold data-[active]:text-foreground md:min-h-9 md:min-w-8 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
+            >
+              <Icon className="hidden size-4 shrink-0 @min-[36rem]:block" aria-hidden />
+              {label}
+            </Tabs.Tab>
+          ))}
+        </Tabs.List>
+
+        <Tabs.Panel value="reply" keepMounted className="min-w-0 space-y-4 pt-3 sm:pt-4">
+          {!channel.integrationId && !isEmail && !isLinkedWhatsApp && !isCloud && channel.channelType !== "custom" && (
+            <p className="text-sm text-muted-foreground">{copy.replyUnavailable}</p>
+          )}
+          {hasGenericConfig && (
+            <ChannelConfigSection
+              workspaceId={workspaceId}
+              channel={channel}
+              canManageAuthority={canRename}
+              onUpdated={onUpdated}
+              accessSlot={!isEmail && !isLinkedWhatsApp ? accessSlot : null}
+              assistantName={assistantName}
+            />
+          )}
+          {channel.channelType === "slack" && (
+            <details className={DETAIL_DISCLOSURE}>
+              <summary className={DETAIL_SUMMARY}>
+                <Settings2 className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                {copy.slackConnection}
+                <ChevronDown className="ms-auto size-4 shrink-0 group-open:rotate-180" aria-hidden />
+              </summary>
+              <div className="space-y-4 pb-2">
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-sm">{tr.ingestToggle}</span>
+                  <Switch
+                    checked={ingestOn}
+                    aria-label={tr.ingestToggle}
+                    disabled={saving}
+                    onCheckedChange={(checked) => void patch({
+                      enabledCapabilities: checked
+                        ? [...channel.enabledCapabilities, "ingest"]
+                        : channel.enabledCapabilities.filter((capability) => capability !== "ingest"),
+                    })}
+                  />
                 </div>
-              ))}
-              {canOverride && (
-                <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-                  <div className="min-w-0 sm:flex-1 sm:basis-36">
-                    {assistantPicker(selectedOverride, tr.chatOverrides, (id) => setAttachAssistantId(id ?? ""))}
-                  </div>
-                  <SurfaceInput channel={channel} value={attachSurface} onChange={setAttachSurface} />
+                {importError && <p role="alert" className="text-sm text-destructive">{importError}</p>}
+                <section className="min-w-0 space-y-2 rounded-lg bg-muted/50 p-3">
+                  <h3 className="text-sm font-medium">{tr.add.slackWebhookTitle}</h3>
+                  <p className="text-sm text-muted-foreground">{tr.add.slackWebhookHint}</p>
+                  <code className="block select-all break-all rounded-md bg-background px-2 py-1.5 font-mono text-xs">
+                    {slackWebhookUrl}
+                  </code>
                   <button
                     type="button"
-                    onClick={() => assign(selectedOverride, attachSurface.trim())}
-                    disabled={!selectedOverride || !attachSurface.trim() || routingBusy}
-                    className="min-h-11 rounded-md bg-action px-3 py-1 text-sm font-medium text-action-foreground disabled:opacity-50 md:min-h-7"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(slackWebhookUrl);
+                        setWebhookCopyState("copied");
+                      } catch {
+                        setWebhookCopyState("error");
+                      }
+                    }}
+                    className={DETAIL_BUTTON}
                   >
-                    {tr.attachSubmit}
+                    {webhookCopyState === "copied" ? tr.add.copied : tr.add.copyWebhook}
                   </button>
-                </div>
-              )}
-            </div>
+                  {webhookCopyState === "error" && (
+                    <p className="text-xs text-destructive" role="alert">{tr.add.slackWebhookCopyError}</p>
+                  )}
+                </section>
+              </div>
+            </details>
           )}
-          {canManageRouting && routingError && <p role="alert" className="text-xs text-destructive">{tr.routingSaveError}</p>}
-        </section>
-      )}
+          {channel.channelType === "discord" && channel.integrationId && syncCommands}
+          {channel.channelType === "telegram" && channel.integrationId && (
+            <>
+              <details className={DETAIL_DISCLOSURE}>
+                <summary className={DETAIL_SUMMARY}>
+                  <Terminal className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                  {copy.commands}
+                  <ChevronDown className="ms-auto size-4 shrink-0 group-open:rotate-180" aria-hidden />
+                </summary>
+                {syncCommands}
+              </details>
+              <ChannelRecordingsPanel workspaceId={workspaceId} channelId={channel.id} />
+            </>
+          )}
+          {channel.channelType === "custom" && <CustomBridgeSection workspaceId={workspaceId} channel={channel} />}
+          {isLinkedWhatsApp && (
+            <WhatsappCardSection
+              workspaceId={workspaceId}
+              accessSlot={accessSlot}
+              assistantName={assistantName}
+              onChatChanged={onLinkedWhatsAppChatChanged}
+              canManage={canManageRouting}
+            />
+          )}
+          {isCloud && (
+            <WhatsAppCloudGroupsSection
+              workspaceId={workspaceId}
+              channelId={channel.id}
+              assistantName={assistantName}
+              repliesEnabled={statusActive && channel.enabledCapabilities.includes("chat")}
+            />
+          )}
+          {isEmail && (
+            <EmailInboxSection
+              workspaceId={workspaceId}
+              channel={channel}
+              inbox={emailInbox}
+              assistants={assistants}
+              onChannelUpdated={onUpdated}
+              accessSlot={accessSlot}
+              routingSlot={routingSlot}
+              onChanged={async () => {
+                await onEmailChanged?.();
+                await onRoutingChanged();
+              }}
+            />
+          )}
+        </Tabs.Panel>
 
-      {/* Who the viewer is on this channel, and how to connect. */}
-      <ChannelIdentityFooter channel={channel} workspaceId={workspaceId} />
+        <Tabs.Panel value="access" keepMounted className="min-w-0 space-y-1 pt-2 sm:pt-3">
+          {visitedTabs.includes("access") && (
+            <>
+              <div ref={setAccessSlot} className="empty:hidden" />
+              {isCloud && <WhatsAppCloudChatSection phoneNumber={channel.config?.whatsappDisplayPhoneNumber ?? null} />}
+              <div className="border-b border-border pb-1">
+                <ChannelSettingRow label={copy.clearance} help={copy.clearanceHint} compact>
+                  <Select
+                    items={CLEARANCES.map((c) => ({ value: c, label: tr.clearance[c] }))}
+                    value={channel.clearance}
+                    disabled={saving}
+                    onValueChange={(v) => {
+                      if (v && v !== channel.clearance) void patch({ clearance: v as ChannelClearance });
+                    }}
+                  >
+                    <SelectTrigger aria-label={copy.clearance} size="sm" className={ACCESS_PICKER}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent align="end" alignItemWithTrigger={false} className={CHANNEL_SELECT_POPUP}>
+                      {CLEARANCES.filter((c) => clearanceRank(c) <= clearanceRank(myClearance) || c === channel.clearance).map((c) => (
+                        <SelectItem key={c} value={c}>{tr.clearance[c]}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </ChannelSettingRow>
+                {accessError && <p role="alert" className="mt-2 text-sm text-destructive">{accessError}</p>}
+              </div>
+              {channel.integrationId && !isEmail && (
+                <DeliveryAudienceSection
+                  workspaceId={workspaceId}
+                  channel={channel}
+                  canManage={canManageAudiences}
+                  onUpdated={onUpdated}
+                />
+              )}
+            </>
+          )}
+        </Tabs.Panel>
 
-      {/* Disconnect — destructive, confirmed via the shared confirmDialog. */}
-      <div className="flex flex-col gap-2 border-t border-border pt-3">
-        <div className="flex items-center justify-end">
-          <button
-            type="button"
-            onClick={() => void onDisconnect()}
-            disabled={deleting}
-            className="inline-flex h-9 max-sm:min-h-11 items-center rounded-md px-1.5 text-xs font-medium text-destructive/70 hover:text-destructive transition-colors disabled:opacity-50 sm:h-6"
-          >
-            {deleting
-              ? t.studioPage.channels.disconnect.confirming
-              : t.studioPage.channels.disconnect.cta}
-          </button>
-        </div>
-        {deleteError && (
-          <p className="text-xs text-destructive text-right">
-            {t.studioPage.channels.disconnect.error}
-          </p>
+        {hasRouting && (
+          <Tabs.Panel value="routing" keepMounted className="min-w-0 pt-3 sm:pt-4">
+            {visitedTabs.includes("routing") && (isEmail ? (
+              <div ref={setRoutingSlot} />
+            ) : (
+              <section className="space-y-4" aria-busy={routingBusy}>
+                <h3 className="sr-only">{tr.routingTitle}</h3>
+                {(canManageRouting || defaultRoute) && (
+                  <div>
+                    <h4 className="mb-1 text-sm font-semibold">{tr.add.defaultAssistantLabel}</h4>
+                    <div className="flex min-w-0 items-center gap-1 border-b border-border">
+                      <Bot className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                      <div className="min-w-0 flex-1">
+                        {canManageRouting
+                          ? assistantPicker(defaultRoute?.assistantId ?? null, tr.add.defaultAssistantLabel, (id) => assign(id, null), true)
+                          : <span className="block min-h-8 truncate px-1.5 py-1.5 text-sm" title={assistantName}>{assistantName}</span>}
+                      </div>
+                      {canManageRouting && defaultRoute && routeActions(defaultRoute)}
+                    </div>
+                  </div>
+                )}
+                {(canOverride || overrides.length > 0) && (
+                  <div>
+                    <h4 className="mb-1 text-sm font-semibold">{tr.chatOverrides}</h4>
+                    {overrides.map((route) => {
+                      const surfaceId = route.externalSurfaceId!;
+                      const name = surfaceNames.get(surfaceId);
+                      return (
+                        <div key={route.id} className="border-b border-border py-1">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <MessagesSquare className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                            <div className="min-w-0 flex-1 py-1">
+                              <p className="truncate text-sm font-medium" title={name ?? surfaceId}>{name ?? surfaceId}</p>
+                              <p className="truncate text-xs text-muted-foreground" title={assistantItems.get(route.assistantId)}>
+                                {assistantItems.get(route.assistantId)}
+                              </p>
+                            </div>
+                            {canManageRouting && routeActions(route)}
+                          </div>
+                          {name && name !== surfaceId && (
+                            <details className="group ms-5.5">
+                              <summary className="flex min-h-11 w-fit cursor-pointer list-none items-center gap-1 rounded text-xs text-muted-foreground md:min-h-7 [&::-webkit-details-marker]:hidden">
+                                <ChevronRight className="size-3 group-open:rotate-90" aria-hidden />
+                                {copy.conversationId}
+                              </summary>
+                              <code className="block break-all pb-1 text-xs text-muted-foreground">{surfaceId}</code>
+                            </details>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {canOverride && (
+                      <details className="group [&_summary::-webkit-details-marker]:hidden">
+                        <summary className={cn(DETAIL_SUMMARY, "w-fit gap-1.5 text-[13px] text-muted-foreground")}>
+                          <Plus className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                          {copy.addOverride}
+                          <ChevronDown className="size-3.5 shrink-0 group-open:rotate-180" aria-hidden />
+                        </summary>
+                        <div className="flex flex-col gap-2 pb-2 @min-[31rem]:flex-row @min-[31rem]:items-center">
+                          <SurfaceInput channel={channel} value={attachSurface} onChange={setAttachSurface} disabled={routingBusy} />
+                          <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
+                            <div className="min-w-0 flex-1 basis-28">
+                              {assistantPicker(selectedOverride, tr.chatOverrides, (id) => setAttachAssistantId(id ?? ""))}
+                            </div>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => assign(selectedOverride, attachSurface.trim())}
+                              disabled={!selectedOverride || !attachSurface.trim() || routingBusy}
+                              className="shrink-0 px-2 text-sm"
+                            >
+                              {tr.attachSubmit}
+                            </Button>
+                          </div>
+                        </div>
+                      </details>
+                    )}
+                  </div>
+                )}
+                {canManageRouting && routingError && <p role="alert" className="text-sm text-destructive">{tr.routingSaveError}</p>}
+              </section>
+            ))}
+          </Tabs.Panel>
         )}
-      </div>
+
+        {hasIdentity && (
+          <Tabs.Panel value="identity" keepMounted className="min-w-0 pt-3 sm:pt-4">
+            {visitedTabs.includes("identity") && <ChannelIdentityFooter channel={channel} workspaceId={workspaceId} />}
+          </Tabs.Panel>
+        )}
+      </Tabs.Root>
     </div>
   );
 }
@@ -1476,9 +1566,13 @@ export function ChannelDetail({
 export function WhatsAppCloudGroupsSection({
   workspaceId,
   channelId,
+  assistantName,
+  repliesEnabled,
 }: {
   workspaceId: string;
   channelId: string;
+  assistantName?: string;
+  repliesEnabled?: boolean;
 }) {
   const t = useT();
   const copy = t.studioPage.channels.whatsappCloudGroups;
@@ -1489,11 +1583,19 @@ export function WhatsAppCloudGroupsSection({
   const [loadError, setLoadError] = useState(false);
   const [createError, setCreateError] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copyErrorId, setCopyErrorId] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const createButton = useRef<HTMLButtonElement>(null);
+  const createEditorId = useId();
+  const groupRevision = useRef(0);
 
   const refresh = useCallback(async (quiet = false) => {
+    const revision = groupRevision.current;
     if (!quiet) setLoading(true);
     try {
-      setGroups(await listWhatsAppCloudGroups(workspaceId, channelId));
+      const next = await listWhatsAppCloudGroups(workspaceId, channelId);
+      if (revision !== groupRevision.current) return;
+      setGroups(next);
       setLoadError(false);
     } catch {
       if (!quiet) setLoadError(true);
@@ -1504,19 +1606,24 @@ export function WhatsAppCloudGroupsSection({
 
   useEffect(() => {
     void refresh();
-    const timer = window.setInterval(() => void refresh(true), 5_000);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refresh(true);
+    }, 5_000);
     return () => window.clearInterval(timer);
   }, [refresh]);
 
   async function createGroup(): Promise<void> {
     const nextSubject = subject.trim();
-    if (!nextSubject) return;
+    if (!nextSubject || creating) return;
     setCreating(true);
     setCreateError(false);
     try {
       const group = await createWhatsAppCloudGroup(workspaceId, channelId, nextSubject);
+      groupRevision.current += 1;
       setGroups((current) => [group, ...current.filter((item) => item.id !== group.id)]);
       setSubject("");
+      setCreateOpen(false);
+      createButton.current?.focus();
     } catch {
       setCreateError(true);
     } finally {
@@ -1524,88 +1631,114 @@ export function WhatsAppCloudGroupsSection({
     }
   }
 
-  function copyInvite(group: WhatsAppCloudGroup): void {
+  async function copyInvite(group: WhatsAppCloudGroup): Promise<void> {
     if (!group.inviteLink) return;
-    void navigator.clipboard.writeText(group.inviteLink).then(() => {
+    setCopyErrorId(null);
+    try {
+      await navigator.clipboard.writeText(group.inviteLink);
       setCopiedId(group.id);
-      window.setTimeout(() => setCopiedId(null), 1_500);
-    });
+      window.setTimeout(() => setCopiedId((current) => current === group.id ? null : current), 1_500);
+    } catch {
+      setCopyErrorId(group.id);
+    }
   }
 
   return (
-    <section className="flex flex-col gap-3 rounded-lg border border-border px-4 py-3">
-      <div>
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-          {copy.title}
-        </h3>
-        <p className="mt-1 text-xs text-muted-foreground">{copy.hint}</p>
-      </div>
-      <form
-        className="flex flex-col gap-2 sm:flex-row"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void createGroup();
-        }}
-      >
-        <input
-          type="text"
-          value={subject}
-          maxLength={128}
-          aria-label={copy.subjectLabel}
-          placeholder={copy.subjectPlaceholder}
-          onChange={(event) => setSubject(event.target.value)}
-          disabled={creating}
-          className="min-w-0 flex-1 rounded-md border border-border bg-muted/50 px-3 py-1.5 text-[16px] md:text-sm focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-50"
-        />
-        <button
-          type="submit"
-          disabled={creating || !subject.trim()}
-          className="rounded-md bg-action px-3 py-1.5 text-sm font-medium text-action-foreground disabled:opacity-50"
-        >
-          {creating ? copy.creatingAction : copy.createAction}
+    <section className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-2">
+        <div className="flex min-w-0 items-center gap-1">
+          <h3 className="text-sm font-semibold">{copy.title}</h3>
+          <ChannelSettingHelp label={copy.title}>
+            <div className="space-y-2">
+              <p>{t.studioPage.channels.add.whatsappCloudConnectedDetail}</p>
+              <p>{copy.hint}</p>
+            </div>
+          </ChannelSettingHelp>
+        </div>
+        <button ref={createButton} type="button" aria-expanded={createOpen} aria-controls={createEditorId}
+          onClick={() => setCreateOpen((open) => !open)}
+          className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-md px-1.5 text-sm font-medium hover:bg-muted md:min-h-8">
+          <Plus className="size-4" aria-hidden />{copy.createAction}
         </button>
-      </form>
-      {createError && <p className="text-xs text-destructive">{copy.createError}</p>}
+      </div>
+      <p className="text-sm text-muted-foreground">{copy.privacyNote}</p>
+      <div id={createEditorId} hidden={!createOpen} className="space-y-2 rounded-lg border border-border p-3">
+        <form
+          className="flex flex-col gap-2 sm:flex-row"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void createGroup();
+          }}
+        >
+          <input
+            type="text"
+            value={subject}
+            maxLength={128}
+            aria-label={copy.subjectLabel}
+            placeholder={copy.subjectPlaceholder}
+            onChange={(event) => setSubject(event.target.value)}
+            disabled={creating}
+            className="min-h-11 min-w-0 flex-1 rounded-md border border-input bg-background px-3 text-[16px] focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-50 md:min-h-9 md:text-sm"
+          />
+          <button
+            type="submit"
+            disabled={creating || !subject.trim()}
+            className="min-h-11 rounded-md bg-action px-3 text-sm font-medium text-action-foreground disabled:opacity-50 md:min-h-9"
+          >
+            {creating ? copy.creatingAction : copy.createAction}
+          </button>
+        </form>
+        {createError && <p className="text-sm text-destructive" role="alert">{copy.createError}</p>}
+      </div>
       {loading ? (
         <p className="text-sm text-muted-foreground">{copy.loading}</p>
       ) : loadError ? (
-        <p className="text-xs text-destructive">{copy.loadError}</p>
+        <p className="text-sm text-destructive" role="alert">{copy.loadError}</p>
       ) : groups.length === 0 ? (
         <p className="text-sm text-muted-foreground">{copy.empty}</p>
       ) : (
-        <ul className="flex flex-col divide-y divide-border">
+        <ul className="space-y-2">
           {groups.map((group) => (
-            <li key={group.id} className="flex flex-col gap-2 py-2 sm:flex-row sm:items-center">
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-medium">{group.subject}</div>
-                <div className={cn("text-xs", group.status === "failed" ? "text-destructive" : "text-muted-foreground")}>
-                  {copy.status[group.status]}
+            <li key={group.id} className="space-y-2 rounded-lg border border-border px-3 py-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="break-words text-sm font-medium">{group.subject}</div>
+                  <div className={cn("text-xs", group.status === "failed" ? "text-destructive" : "text-muted-foreground")}>
+                    {copy.status[group.status]}
+                  </div>
                 </div>
+                {group.status === "active" && group.inviteLink && (
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void copyInvite(group)}
+                      className="min-h-11 rounded-md border border-border px-3 text-sm font-medium hover:bg-muted md:min-h-9"
+                    >
+                      {copiedId === group.id ? copy.copied : copy.copyInvite}
+                    </button>
+                    <a
+                      href={group.inviteLink}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-sm font-medium hover:bg-muted md:min-h-9"
+                    >
+                      {copy.openInvite}
+                      <ExternalLink className="h-3 w-3" aria-hidden />
+                    </a>
+                  </div>
+                )}
               </div>
-              {group.status === "active" && group.inviteLink && (
-                <div className="flex shrink-0 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => copyInvite(group)}
-                    className="text-xs font-medium text-muted-foreground hover:text-foreground"
-                  >
-                    {copiedId === group.id ? copy.copied : copy.copyInvite}
-                  </button>
-                  <a
-                    href={group.inviteLink}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-xs font-medium text-action hover:underline"
-                  >
-                    {copy.openInvite}
-                    <ExternalLink className="h-3 w-3" aria-hidden />
-                  </a>
-                </div>
-              )}
+              {copyErrorId === group.id && <p className="text-sm text-destructive" role="alert">{copy.copyInviteError}</p>}
+              {group.providerGroupId && <details className="text-xs text-muted-foreground">
+                <summary className="min-h-11 cursor-pointer py-2 md:min-h-8">{copy.details}</summary>
+                <code className="block break-all">{group.providerGroupId}</code>
+              </details>}
             </li>
           ))}
         </ul>
       )}
+      {repliesEnabled !== undefined && <ChannelMessagePreview kind="whatsappBusiness"
+        assistantName={assistantName} replies={repliesEnabled && Boolean(assistantName)} />}
     </section>
   );
 }
@@ -1622,14 +1755,14 @@ export function WhatsAppCloudGroupsSection({
  */
 function RoutingModelPicker({
   workspaceId,
-  channelId,
   routing,
-  onUpdated,
+  disabled,
+  onChange,
 }: {
   workspaceId: string;
-  channelId: string;
   routing: ChannelAssistant;
-  onUpdated: () => void;
+  disabled: boolean;
+  onChange: (value: ChannelModelAlias) => void;
 }) {
   const t = useT();
   const { workspaces } = useWorkspaces();
@@ -1637,32 +1770,6 @@ function RoutingModelPicker({
   const capabilities = deploymentCapabilities();
   const proDisabled = modelTierPlanGateApplies(capabilities, plan, "pro");
   const maxDisabled = modelTierPlanGateApplies(capabilities, plan, "max");
-  const [saving, setSaving] = useState(false);
-  const [value, setValue] = useState<ChannelModelAlias>(routing.modelAlias);
-
-  // Re-sync when the parent refreshes the routing list (e.g. an attach
-  // changed the source-of-truth row).
-  useEffect(() => {
-    setValue(routing.modelAlias);
-  }, [routing.modelAlias]);
-
-  async function save(next: ChannelModelAlias): Promise<void> {
-    if (next === value) return;
-    const prev = value;
-    setValue(next);
-    setSaving(true);
-    try {
-      await updateChannelAssistant(workspaceId, channelId, routing.id, {
-        modelAlias: next,
-      });
-      onUpdated();
-    } catch {
-      setValue(prev);
-    } finally {
-      setSaving(false);
-    }
-  }
-
   const tr = t.studioPage.channels;
   return (
     <Select
@@ -1671,16 +1778,16 @@ function RoutingModelPicker({
         { value: "pro", label: tr.routingModelPro },
         { value: "max", label: tr.routingModelMax },
       ]}
-      value={value}
-      disabled={saving}
+      value={routing.modelAlias}
+      disabled={disabled}
       onValueChange={(v) => {
-        if (v === "standard" || v === "pro" || v === "max") void save(v);
+        if (v !== routing.modelAlias && (v === "standard" || v === "pro" || v === "max")) onChange(v);
       }}
     >
-      <SelectTrigger aria-label={tr.routingModelLabel} size="sm" className="ml-auto text-[16px] md:text-xs h-7 w-auto min-w-24 gap-1.5">
+      <SelectTrigger aria-label={tr.routingModelLabel} size="sm" className="min-h-11 w-fit gap-1 border-transparent bg-transparent px-1.5 text-muted-foreground max-md:text-[13px] md:min-h-8 md:text-[13px] dark:bg-transparent">
         <SelectValue />
       </SelectTrigger>
-      <SelectContent side="bottom" align="end">
+      <SelectContent side="bottom" align="end" alignItemWithTrigger={false} className={CHANNEL_SELECT_POPUP}>
         <SelectItem value="standard">{tr.routingModelStandard}</SelectItem>
         <SelectItem value="pro" disabled={proDisabled}>
           <span className="flex items-center gap-1.5">
@@ -1708,11 +1815,8 @@ function RoutingModelPicker({
 }
 
 /**
- * Surface picker for assistant routing. When the channel is Telegram and the
- * bot has seen chats/topics (populated webhook-side into `config.seenChats`),
- * render a searchable dropdown of addressable surfaces. Otherwise fall back
- * to a raw text input so Slack setup (and Telegram bots that
- * haven't seen any chats yet) still works.
+ * Surface picker for assistant routing. Use the provider's seen-chat catalog
+ * when available. Non-Telegram providers also accept an exact destination ID.
  *
  * Forum chats are only addressable at topic granularity — every message in a
  * forum carries a `message_thread_id`, so the bare chat id never matches in
@@ -1722,16 +1826,18 @@ function SurfaceInput({
   channel,
   value,
   onChange,
+  disabled,
 }: {
   channel: Channel;
   value: string;
   onChange: (v: string) => void;
+  disabled: boolean;
 }) {
   const t = useT();
   const tr = t.studioPage.channels;
+  const isTelegram = channel.channelType === "telegram";
 
   const surfaceItems = useMemo<SearchableSelectItem[] | null>(() => {
-    if (channel.channelType !== "telegram") return null;
     const seen = channel.config?.seenChats ?? [];
     if (seen.length === 0) return null;
     const items: SearchableSelectItem[] = [];
@@ -1740,7 +1846,7 @@ function SurfaceInput({
         chat.chatTitle ??
         format(tr.config.overridesChatFallback, { id: chat.chatId });
       if (chat.isForum) {
-        for (const topic of chat.topics) {
+        for (const topic of chat.topics ?? []) {
           const topicName =
             topic.name ??
             format(tr.config.overridesTopicFallback, { id: topic.topicId });
@@ -1760,19 +1866,25 @@ function SurfaceInput({
       }
     }
     return items;
-  }, [channel.channelType, channel.config?.seenChats, tr]);
+  }, [channel.config?.seenChats, tr]);
 
   if (surfaceItems !== null) {
+    const items = value && !surfaceItems.some((item) => item.value === value)
+      ? [...surfaceItems, { value, label: value }]
+      : surfaceItems;
     return (
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 sm:basis-36">
         <SearchableSelect
           value={value}
           onValueChange={onChange}
-          items={surfaceItems}
+          items={items}
+          disabled={disabled}
           className="max-md:min-h-11"
           aria-label={tr.attachSurfacePlaceholder}
           placeholder={tr.attachSurfacePlaceholder}
           searchPlaceholder={tr.attachSurfaceSearchPlaceholder}
+          onCreate={isTelegram ? undefined : onChange}
+          createLabel={(id) => format(tr.detail.useConversationId, { id })}
         />
       </div>
     );
@@ -1781,7 +1893,8 @@ function SurfaceInput({
   return (
     <input
       aria-label={tr.attachSurfacePlaceholder}
-      className="min-h-11 min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1 text-[16px] sm:basis-36 md:min-h-7 md:text-sm"
+      className="min-h-11 min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1 text-[16px] disabled:opacity-50 sm:basis-36 md:min-h-8 md:text-sm"
+      disabled={disabled}
       value={value}
       onChange={(e) => onChange(e.target.value)}
       placeholder={tr.attachSurfacePlaceholder}
@@ -1800,199 +1913,199 @@ export function ChannelConfigSection({
   channel,
   canManageAuthority = false,
   onUpdated,
+  accessSlot,
+  assistantName,
 }: {
   workspaceId: string;
   channel: Channel;
   canManageAuthority?: boolean;
   onUpdated: (c: Channel) => void;
+  accessSlot?: HTMLDivElement | null;
+  assistantName?: string;
 }) {
   const t = useT();
   const cfg = t.studioPage.channels.config;
-  const isSlack = channel.channelType === "slack";
-  const isTelegram = channel.channelType === "telegram";
-  const isWhatsAppCloud =
-    channel.channelType === "whatsapp" && channel.integrationProvider === "cloud_api";
-  // Discord's config surface today is access-control only: `requireMention` is
-  // enforced connector-side (not from this config) and there is no ack-reaction
-  // on the Discord inbound path, so both are hidden for Discord channels.
-  const isDiscord = channel.channelType === "discord";
-  const isFeishu = channel.channelType === "feishu";
-  // A custom bridge: group mention gating (the bridge reports `isMentioned`)
-  // + access control by bridge-reported sender id. No ack reaction — the
-  // protocol has no reaction item.
-  const isCustom = channel.channelType === "custom";
-  const [config, setConfig] = useState<ChannelIntegrationConfig>(
-    channel.config ?? {},
-  );
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState(false);
+  const accessLabelId = useId();
+  const kind = channel.channelType;
+  const isSlack = kind === "slack";
+  const isTelegram = kind === "telegram";
+  const isFeishu = kind === "feishu";
+  const isWhatsAppCloud = kind === "whatsapp" && channel.integrationProvider === "cloud_api";
+  const canConfigureMention = isSlack || isTelegram || isFeishu || kind === "custom";
+  const canConfigureThread = isSlack || isFeishu;
+  const canConfigureReaction = canConfigureThread || isTelegram;
+  const hasAccess = canConfigureMention || kind === "discord" || isWhatsAppCloud;
+  const [config, setConfig] = useState<ChannelIntegrationConfig>(channel.config ?? {});
+  const [optimisticPatch, setOptimisticPatch] = useState<Partial<ChannelIntegrationConfig>>();
+  const [operation, setOperation] = useState<{
+    section: "reply" | "access";
+    pending: boolean;
+  }>();
+  const inFlight = useRef(false);
+  const [previewLocation, setPreviewLocation] = useState<RequireMentionOverride>();
 
-  // Re-sync when the parent swaps in a refreshed channel object (e.g. a
-  // sibling field — clearance, routing — was saved and replaced it).
   useEffect(() => {
     setConfig(channel.config ?? {});
   }, [channel.config]);
 
-  async function save(patch: ChannelConfigPatch): Promise<void> {
-    // Audience bindings come back with server-stamped approval metadata, so
-    // wait for the refreshed channel rather than placing the input shape into
-    // the response-shaped config state.
-    const { deliveryAudienceBindings: _bindings, ...optimisticPatch } = patch;
-    setConfig((c) => ({ ...c, ...optimisticPatch }));
-    setSaving(true);
-    setSaveError(false);
+  async function save(
+    section: "reply" | "access",
+    patch: Omit<ChannelConfigPatch, "deliveryAudienceBindings">,
+  ): Promise<boolean> {
+    if (inFlight.current) return false;
+    inFlight.current = true;
+    setOptimisticPatch(patch);
+    setOperation({ section, pending: true });
     try {
-      onUpdated(await updateChannelConfig(workspaceId, channel.id, patch));
+      const updated = await updateChannelConfig(workspaceId, channel.id, patch);
+      setConfig(updated.config ?? {});
+      onUpdated(updated);
+      setOperation(undefined);
+      return true;
     } catch {
-      setConfig(channel.config ?? {});
-      setSaveError(true);
+      setOperation({ section, pending: false });
+      return false;
     } finally {
-      setSaving(false);
+      inFlight.current = false;
+      setOptimisticPatch(undefined);
     }
   }
 
-  const accessMode: UserAccessMode =
-    config.userAccessMode ?? (isWhatsAppCloud ? "allowlist" : "allow_all");
-  const accessIds =
-    accessMode === "blocklist"
-      ? (config.blockedUserIds ?? [])
-      : (config.allowedUserIds ?? []);
+  const current = { ...config, ...optimisticPatch };
+  const saving = operation?.pending ?? false;
+  const accessMode: Exclude<UserAccessMode, "group_members"> =
+    current.userAccessMode === "allowlist" || current.userAccessMode === "blocklist"
+    || current.userAccessMode === "allow_all"
+    ? current.userAccessMode
+    : isWhatsAppCloud ? "allowlist" : "allow_all";
+  const isBlocklist = accessMode === "blocklist";
+  const accessIds = isBlocklist ? current.blockedUserIds ?? [] : current.allowedUserIds ?? [];
+  const canEditAllowlist = !current.allowTrustedGuestFullAccess || canManageAuthority;
 
-  function commitAccessIds(ids: string[]): void {
-    void save(
-      accessMode === "blocklist"
-        ? { blockedUserIds: ids }
-        : { allowedUserIds: ids },
-    );
-  }
-  function addAccessId(value: string): void {
-    const v = value.trim();
-    if (!v || accessIds.includes(v)) return;
-    commitAccessIds([...accessIds, v]);
+  function saveAccessIds(ids: string[]): Promise<boolean> {
+    return save("access", isBlocklist ? { blockedUserIds: ids } : { allowedUserIds: ids });
   }
 
   async function setTrustedGuestFullAccess(next: boolean): Promise<void> {
+    if (!canManageAuthority) return;
     if (next) {
-      const ok = await confirmDialog({
+      const approved = await confirmDialog({
         title: cfg.trustedGuestFullAccessConfirmTitle,
         description: cfg.trustedGuestFullAccessConfirmDescription,
         confirmLabel: cfg.trustedGuestFullAccessConfirmAction,
         cancelLabel: cfg.trustedGuestFullAccessConfirmCancel,
       });
-      if (!ok) return;
+      if (!approved) return;
     }
-    await save({ allowTrustedGuestFullAccess: next });
+    await save("access", { allowTrustedGuestFullAccess: next });
   }
 
-  const accessControl = (
-    <div className="flex flex-col gap-1.5">
-      <div className="flex items-center justify-between gap-3">
-        <span className="text-sm">
-          {isTelegram
-            ? cfg.accessLabelTelegram
-            : isWhatsAppCloud
-              ? cfg.accessLabelWhatsApp
-              : cfg.accessLabel}
-        </span>
+  const accessModeOptions = {
+    allow_all: isTelegram ? cfg.accessLinkedTelegram : cfg.accessAllowAll,
+    allowlist: isTelegram ? cfg.accessAllowlistTelegram : cfg.accessAllowlist,
+    blocklist: cfg.accessBlocklist,
+  };
+  const allowAllHints = {
+    slack: cfg.accessAllDescSlack,
+    telegram: cfg.accessAllDescTelegram,
+    discord: cfg.accessAllDescDiscord,
+    feishu: cfg.accessAllDescFeishu,
+    custom: cfg.accessAllDescCustom,
+    whatsapp: cfg.accessAllDescWhatsApp,
+  };
+  const accessHints = {
+    allow_all: allowAllHints[kind as keyof typeof allowAllHints],
+    allowlist: isTelegram ? cfg.accessAllowlistDescTelegram
+      : isWhatsAppCloud ? cfg.accessAllowlistDescWhatsApp : cfg.accessAllowlistDesc,
+    blocklist: isTelegram ? cfg.accessBlocklistDescTelegram
+      : isWhatsAppCloud ? cfg.accessBlocklistDescWhatsApp : cfg.accessBlocklistDesc,
+  };
+  const senderIdFields = {
+    slack: { placeholder: cfg.userIdPlaceholderSlack, hint: cfg.userIdHintSlack },
+    telegram: { placeholder: cfg.userIdPlaceholderTelegram, hint: cfg.userIdHintTelegram },
+    discord: { placeholder: cfg.userIdPlaceholderDiscord, hint: cfg.userIdHintDiscord },
+    feishu: { placeholder: cfg.userIdPlaceholderFeishu, hint: cfg.userIdHintFeishu },
+    custom: { placeholder: cfg.userIdPlaceholderCustom, hint: cfg.userIdHintCustom },
+    whatsapp: { placeholder: cfg.userIdPlaceholderWhatsApp, hint: cfg.userIdHintWhatsApp },
+  };
+  const senderId = senderIdFields[kind as keyof typeof senderIdFields];
+  const editingIdsDisabled = saving || (!isBlocklist && !canEditAllowlist);
+
+  const operationStatus = (section: "reply" | "access") => operation?.section === section && (
+    <p role={operation.pending ? "status" : "alert"} className={cn(
+      "text-xs",
+      operation.pending ? "text-muted-foreground" : "text-destructive",
+    )}>
+      {operation.pending ? t.studioPage.channels.saving : t.studioPage.channels.saveError}
+    </p>
+  );
+
+  const accessPanel = hasAccess && (
+    <div>
+      <ChannelSettingRow
+        label={isTelegram ? cfg.accessLabelTelegram : isWhatsAppCloud ? cfg.accessLabelWhatsApp : cfg.accessLabel}
+        labelId={accessLabelId}
+        help={accessHints[accessMode]}
+        compact
+      >
         <Select
           value={accessMode}
-          items={{
-            allow_all: isTelegram
-              ? cfg.accessLinkedTelegram
-              : cfg.accessAllowAll,
-            allowlist: isTelegram
-              ? cfg.accessAllowlistTelegram
-              : cfg.accessAllowlist,
-            blocklist: cfg.accessBlocklist,
-          }}
-          disabled={saving}
-          onValueChange={(v) => {
-            if (v) void save({ userAccessMode: v as UserAccessMode });
+          items={accessModeOptions}
+          disabled={saving || !canEditAllowlist}
+          onValueChange={(value) => {
+            if (value && value !== accessMode) void save("access", { userAccessMode: value as typeof accessMode });
           }}
         >
-          <SelectTrigger size="sm" className="text-[16px] md:text-sm">
+          <SelectTrigger
+            size="sm"
+            aria-labelledby={accessLabelId}
+            className={ACCESS_PICKER}
+          >
             <SelectValue />
           </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="allow_all">
-              {isTelegram ? cfg.accessLinkedTelegram : cfg.accessAllowAll}
-            </SelectItem>
-            <SelectItem value="allowlist">
-              {isTelegram ? cfg.accessAllowlistTelegram : cfg.accessAllowlist}
-            </SelectItem>
-            <SelectItem value="blocklist">{cfg.accessBlocklist}</SelectItem>
+          <SelectContent align="end" alignItemWithTrigger={false} className={CHANNEL_SELECT_POPUP}>
+            {Object.entries(accessModeOptions).map(([value, label]) => (
+              <SelectItem key={value} value={value}>{label}</SelectItem>
+            ))}
           </SelectContent>
         </Select>
-      </div>
-      <p className="text-xs text-muted-foreground">
-        {accessMode === "allowlist"
-          ? isTelegram
-            ? cfg.accessAllowlistDescTelegram
-            : isWhatsAppCloud
-              ? cfg.accessAllowlistDescWhatsApp
-              : cfg.accessAllowlistDesc
-          : accessMode === "blocklist"
-            ? isTelegram
-              ? cfg.accessBlocklistDescTelegram
-              : isWhatsAppCloud
-                ? cfg.accessBlocklistDescWhatsApp
-                : cfg.accessBlocklistDesc
-            : isSlack
-              ? cfg.accessAllDescSlack
-              : isDiscord
-                ? cfg.accessAllDescDiscord
-                : isFeishu
-                  ? cfg.accessAllDescFeishu
-                : isCustom
-                  ? cfg.accessAllDescCustom
-                  : isWhatsAppCloud
-                    ? cfg.accessAllDescWhatsApp
-                    : cfg.accessAllDescTelegram}
-      </p>
-      {accessMode !== "allow_all" && (
-        <div className="flex flex-col gap-1.5 pt-1">
+      </ChannelSettingRow>
+      {accessMode !== "allow_all" && senderId && (
+        <div className="space-y-2 pb-2">
           {accessIds.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              {accessIds.map((uid, i) => (
-                <span
-                  key={`${uid}-${i}`}
-                  className="inline-flex items-center gap-1 rounded-full border border-border bg-muted px-2 py-1 text-xs font-mono"
-                >
-                  {uid}
-                  <button
+            <ul className="flex flex-wrap gap-1.5">
+              {accessIds.map((id, index) => (
+                <li key={`${id}-${index}`} className="flex min-w-0 items-center rounded-lg bg-muted ps-2 text-xs">
+                  <span className="font-mono wrap-anywhere">{id}</span>
+                  <Button
                     type="button"
-                    disabled={saving}
-                    aria-label={cfg.removeUser}
-                    onClick={() =>
-                      commitAccessIds(accessIds.filter((_, j) => j !== i))
-                    }
-                    className="text-muted-foreground hover:text-destructive disabled:opacity-50"
+                    variant="ghost"
+                    size="icon-xs"
+                    disabled={editingIdsDisabled}
+                    aria-label={format(cfg.removeUserLabel, { id })}
+                    onClick={() => void saveAccessIds(accessIds.filter((_, i) => i !== index))}
                   >
-                    ×
-                  </button>
-                </span>
+                    <X aria-hidden="true" />
+                  </Button>
+                </li>
               ))}
-            </div>
+            </ul>
           )}
           <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const input = e.currentTarget.elements.namedItem(
-                "accessUserId",
-              ) as HTMLInputElement;
-              let value = input.value;
-              if (isWhatsAppCloud) {
-                const normalized = normalizeWhatsAppPhoneNumberInput(value);
-                if (!normalized) {
-                  input.setCustomValidity(cfg.userIdInvalidWhatsApp);
-                  input.reportValidity();
-                  return;
-                }
-                value = normalized;
+            onSubmit={async (event) => {
+              event.preventDefault();
+              const input = event.currentTarget.elements.namedItem("accessUserId") as HTMLInputElement;
+              const value = isWhatsAppCloud
+                ? normalizeWhatsAppPhoneNumberInput(input.value)
+                : input.value.trim();
+              if (isWhatsAppCloud && !value) {
+                input.setCustomValidity(cfg.userIdInvalidWhatsApp);
+                input.reportValidity();
+                return;
               }
-              input.setCustomValidity("");
-              addAccessId(value);
-              input.value = "";
+              if (value && !accessIds.includes(value) && await saveAccessIds([...accessIds, value])) {
+                input.value = "";
+              }
             }}
             className="flex items-center gap-2"
           >
@@ -2000,262 +2113,164 @@ export function ChannelConfigSection({
               name="accessUserId"
               type="text"
               inputMode={isWhatsAppCloud ? "tel" : undefined}
-              disabled={saving}
-              onInput={(e) => e.currentTarget.setCustomValidity("")}
-              placeholder={
-                isSlack
-                  ? cfg.userIdPlaceholderSlack
-                  : isDiscord
-                    ? cfg.userIdPlaceholderDiscord
-                    : isFeishu
-                      ? cfg.userIdPlaceholderFeishu
-                    : isCustom
-                      ? cfg.userIdPlaceholderCustom
-                      : isWhatsAppCloud
-                        ? cfg.userIdPlaceholderWhatsApp
-                        : cfg.userIdPlaceholderTelegram
-              }
-              className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1.5 text-[16px] md:text-sm font-mono"
+              disabled={editingIdsDisabled}
+              onInput={(event) => event.currentTarget.setCustomValidity("")}
+              aria-label={isWhatsAppCloud ? cfg.accessPhoneLabel : cfg.accessUserIdLabel}
+              aria-describedby={`${accessLabelId}-sender-hint`}
+              placeholder={senderId.placeholder}
+              className="min-h-11 min-w-0 flex-1 rounded-md border border-border bg-background px-2.5 font-mono text-[16px] md:min-h-8 md:text-sm"
             />
-            <button
-              type="submit"
-              disabled={saving}
-              className="rounded-md border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-50"
-            >
-              {accessMode === "blocklist" ? cfg.blockUser : cfg.addUser}
-            </button>
+            <Button type="submit" variant="outline" disabled={editingIdsDisabled}>
+              {isBlocklist ? cfg.blockUser : cfg.addUser}
+            </Button>
           </form>
-          <p className="text-xs text-muted-foreground">
-            {isSlack
-              ? cfg.userIdHintSlack
-              : isDiscord
-                ? cfg.userIdHintDiscord
-                : isFeishu
-                  ? cfg.userIdHintFeishu
-                : isCustom
-                  ? cfg.userIdHintCustom
-                  : isWhatsAppCloud
-                    ? cfg.userIdHintWhatsApp
-                    : cfg.userIdHintTelegram}
-          </p>
+          <p id={`${accessLabelId}-sender-hint`} className="text-xs text-muted-foreground">{senderId.hint}</p>
         </div>
       )}
-    </div>
-  );
-
-  const ackReactionControl = (
-    <div className="flex flex-col gap-1">
-      {!isTelegram && <span className="text-sm">{cfg.ackLabel}</span>}
-      <p className="text-xs text-muted-foreground">
-        {isSlack ? cfg.ackHintSlack : cfg.ackHintTelegram}
-      </p>
-      <div className="flex flex-wrap items-center gap-2">
-        <input
-          type="text"
-          value={config.ackReaction ?? ""}
-          disabled={saving}
-          aria-label={cfg.ackLabel}
-          placeholder={isSlack ? "eyes" : "👀"}
-          onChange={(e) =>
-            setConfig((c) => ({ ...c, ackReaction: e.target.value }))
-          }
-          onBlur={() => void save({ ackReaction: config.ackReaction ?? "" })}
-          className="w-24 rounded-md border border-border bg-background px-2 py-1.5 text-[16px] md:text-sm font-mono"
-        />
-        {(isSlack ? ["eyes", "brain", "thumbsup"] : ["👀", "🧠", "👍"]).map(
-          (emoji) => (
-            <button
-              key={emoji}
-              type="button"
-              disabled={saving}
-              onClick={() => void save({ ackReaction: emoji })}
-              className="rounded-md border border-border px-2 py-1.5 text-xs hover:bg-muted disabled:opacity-50"
-            >
-              {isSlack ? `:${emoji}:` : emoji}
-            </button>
-          ),
-        )}
-        {config.ackReaction ? (
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => void save({ ackReaction: "" })}
-            className="text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
-          >
-            {cfg.ackClear}
-          </button>
-        ) : null}
-      </div>
-    </div>
-  );
-
-  if (isTelegram) {
-    return (
-      <div className="flex flex-col gap-3 rounded-lg border border-border px-4 py-3">
-        <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-          {cfg.title}
-        </div>
-
-        <div className="grid gap-x-6 gap-y-5 xl:grid-cols-2">
-          <section className="flex flex-col gap-3">
-            <div className="flex items-center gap-2">
-              <span className="grid size-8 place-items-center rounded-full bg-sky-500/10 text-sky-600 dark:text-sky-400">
-                <MessageCircle className="size-4" aria-hidden />
-              </span>
-              <h3 className="text-sm font-semibold">
-                {cfg.telegramAccessTitle}
-              </h3>
-              <span className="ml-auto rounded-full bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300">
-                {cfg.telegramAccessScope}
-              </span>
-            </div>
-            {accessControl}
-            {accessMode === "allowlist" && (
-              <>
-                <ConfigToggle
-                  label={cfg.trustedGuestFullAccess}
-                  hint={cfg.trustedGuestFullAccessHint}
-                  checked={config.allowTrustedGuestFullAccess ?? false}
-                  disabled={saving}
-                  onChange={(v) => void setTrustedGuestFullAccess(v)}
-                />
-                {!config.allowTrustedGuestFullAccess && (
-                  <ConfigToggle
-                    label={cfg.guestConnectorTools}
-                    hint={cfg.guestConnectorToolsHint}
-                    checked={config.allowGuestConnectorTools ?? false}
-                    disabled={saving}
-                    onChange={(v) => void save({ allowGuestConnectorTools: v })}
-                  />
-                )}
-              </>
-            )}
-          </section>
-
-          <section className="flex flex-col gap-3">
-            <div className="flex items-center gap-2">
-              <span className="grid size-8 place-items-center rounded-full bg-violet-500/10 text-violet-600 dark:text-violet-400">
-                <UsersRound className="size-4" aria-hidden />
-              </span>
-              <h3 className="text-sm font-semibold">{cfg.telegramGroupTitle}</h3>
-              <span className="ml-auto rounded-full bg-violet-500/10 px-2 py-0.5 text-[11px] font-medium text-violet-700 dark:text-violet-300">
-                {cfg.telegramGroupScope}
-              </span>
-            </div>
+      {isTelegram && accessMode === "allowlist" && (
+        <>
+          <ConfigToggle
+            label={cfg.trustedGuestFullAccess}
+            hint={current.allowTrustedGuestFullAccess ? cfg.trustedGuestFullAccessHint : undefined}
+            help={current.allowTrustedGuestFullAccess ? undefined : cfg.trustedGuestFullAccessHint}
+            compact
+            checked={current.allowTrustedGuestFullAccess ?? false}
+            disabled={saving || !canManageAuthority}
+            onChange={(checked) => void setTrustedGuestFullAccess(checked)}
+          />
+          {!current.allowTrustedGuestFullAccess && (
             <ConfigToggle
-              label={cfg.requireMention}
-              hint={cfg.requireMentionHintTelegram}
-              checked={config.requireMention ?? true}
+              label={cfg.guestConnectorTools}
+              help={cfg.guestConnectorToolsHint}
+              compact
+              checked={current.allowGuestConnectorTools ?? false}
               disabled={saving}
-              onChange={(v) => void save({ requireMention: v })}
+              onChange={(checked) => void save("access", { allowGuestConnectorTools: checked })}
             />
-            <TelegramMentionOverrides
-              config={config}
-              saving={saving}
-              onChange={(next) => void save({ requireMentionOverrides: next })}
-            />
-
-          </section>
-
-          <section className="flex flex-col gap-3 xl:col-span-2">
-            <div className="flex items-center gap-2">
-              <span className="grid size-8 place-items-center rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400">
-                <SmilePlus className="size-4" aria-hidden />
-              </span>
-              <h3 className="text-sm font-semibold">
-                {cfg.telegramReactionTitle}
-              </h3>
-              <span className="ml-auto rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-                {cfg.telegramAllChatsScope}
-              </span>
-            </div>
-            {ackReactionControl}
-          </section>
-        </div>
-
-        {saving && (
-          <span className="text-xs text-muted-foreground">
-            {t.studioPage.channels.saving}
-          </span>
-        )}
-        {saveError && (
-          <span className="text-xs text-destructive">
-            {t.studioPage.channels.saveError}
-          </span>
-        )}
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex flex-col gap-3 rounded-lg border border-border px-4 py-3">
-      <div className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-        {cfg.title}
-      </div>
-
-      {(isSlack || isFeishu) && (
-        <ConfigToggle
-          label={cfg.replyInThread}
-          hint={cfg.replyInThreadHint}
-          checked={config.replyInThread ?? isFeishu}
-          disabled={saving}
-          onChange={(v) => void save({ replyInThread: v })}
-        />
+          )}
+        </>
       )}
-
       {isFeishu && (
         <ConfigToggle
           label={cfg.assistantConnectorTools}
-          hint={cfg.assistantConnectorToolsHint}
-          checked={config.allowAssistantConnectorTools ?? true}
+          help={cfg.assistantConnectorToolsHint}
+          compact
+          checked={current.allowAssistantConnectorTools ?? true}
           disabled={saving}
-          onChange={(v) => void save({ allowAssistantConnectorTools: v })}
+          onChange={(checked) => void save("access", { allowAssistantConnectorTools: checked })}
         />
       )}
-
-      {!isDiscord && !isWhatsAppCloud && (
-        <ConfigToggle
-          label={cfg.requireMention}
-          hint={
-            isCustom
-              ? cfg.requireMentionHintCustom
-              : isFeishu
-                ? cfg.requireMentionHintFeishu
-                : cfg.requireMentionHintSlack
-          }
-          checked={config.requireMention ?? true}
-          disabled={saving}
-          onChange={(v) => void save({ requireMention: v })}
-        />
-      )}
-
-      {/* Acknowledgment reaction — not wired on the Discord inbound path, and
-          the custom bridge protocol has no reaction item. */}
-      {!isDiscord && !isWhatsAppCloud && !isCustom && ackReactionControl}
-
-      {accessControl}
-
       {isWhatsAppCloud && (
         <ConfigToggle
           label={cfg.whatsappAllowAllGroupMembers}
-          hint={cfg.whatsappAllowAllGroupMembersHint}
-          checked={config.whatsappCloudAllowAllGroupMembers ?? false}
+          help={cfg.whatsappAllowAllGroupMembersHint}
+          compact
+          checked={current.whatsappCloudAllowAllGroupMembers ?? false}
           disabled={saving}
-          onChange={(v) => void save({ whatsappCloudAllowAllGroupMembers: v })}
+          onChange={(checked) => void save("access", { whatsappCloudAllowAllGroupMembers: checked })}
         />
       )}
+      {operationStatus("access")}
+    </div>
+  );
 
-      {saving && (
-        <span className="text-xs text-muted-foreground">
-          {t.studioPage.channels.saving}
-        </span>
+  const requireMention = current.requireMention ?? true;
+  const replyInThread = canConfigureThread && (current.replyInThread ?? isFeishu);
+  const hasPreviewOverride = !!previewLocation && current.requireMentionOverrides?.some((override) =>
+    override.chatId === previewLocation.chatId
+      && (override.topicId == null || override.topicId === previewLocation.topicId)
+  );
+  const previewMention = isTelegram && hasPreviewOverride ? !requireMention : requireMention;
+  const chatEnabled = channel.status === "active" && channel.enabledCapabilities.includes("chat");
+  const fixed = kind === "discord" || kind === "msteams" || kind === "wechat";
+  const replyPanel = (canConfigureMention || fixed) && (
+    <div>
+      {canConfigureMention && (
+        <ConfigToggle
+          label={isSlack ? cfg.requireMentionInChannel : cfg.requireMentionInGroup}
+          hint={
+            isTelegram ? cfg.requireMentionHintTelegram
+              : kind === "custom" ? cfg.requireMentionHintCustom
+              : undefined
+          }
+          checked={requireMention}
+          disabled={saving}
+          onChange={(checked) => void save("reply", { requireMention: checked })}
+        />
       )}
-      {saveError && (
-        <span className="text-xs text-destructive">
-          {t.studioPage.channels.saveError}
-        </span>
+      {canConfigureThread && (
+        <ConfigToggle
+          label={cfg.replyInThread}
+          checked={replyInThread}
+          disabled={saving}
+          onChange={(checked) => void save("reply", { replyInThread: checked })}
+        />
+      )}
+      {isTelegram && (
+        <TelegramMentionOverrides
+          config={current}
+          saving={saving}
+          onChange={(next, location) => {
+            setPreviewLocation(location);
+            void save("reply", { requireMentionOverrides: next });
+          }}
+        />
+      )}
+      {canConfigureReaction && (
+        <ChannelReactionSetting
+          value={current.ackReaction ?? ""}
+          disabled={saving}
+          format={isSlack ? "slack" : "emoji"}
+          presets={isSlack ? undefined : ["👀", "🤔", "👍"]}
+          onSave={(value) => save("reply", { ackReaction: value })}
+        />
+      )}
+      {(kind === "discord" || kind === "msteams") && (
+        <>
+          <ChannelSettingRow
+            label={kind === "discord" ? cfg.discordServerMessages : cfg.teamsChannelMessages}
+            hint={kind === "discord" ? cfg.discordServerMessagesHint : cfg.teamsChannelMessagesHint}
+          />
+          <ChannelSettingRow label={cfg.directMessages} hint={cfg.directMessagesHint} />
+        </>
+      )}
+      {kind === "wechat" && (
+        <>
+          <ChannelSettingRow label={cfg.wechatContact} hint={t.studioPage.channels.wechat.limitContact} />
+          <ChannelSettingRow label={cfg.wechatMessageScope} hint={t.studioPage.channels.wechat.limitNoHistory} />
+        </>
+      )}
+      {operationStatus("reply")}
+      <ChannelMessagePreview
+        kind={kind}
+        layout={
+          kind === "discord" ? "server"
+            : kind === "wechat" ? "direct"
+            : replyInThread || kind === "msteams" ? "thread"
+            : previewLocation?.topicId != null ? "topic" : "group"
+        }
+        mentioned={kind !== "wechat" && (fixed || previewMention)}
+        reaction={canConfigureReaction ? current.ackReaction : undefined}
+        reactionFormat={isSlack ? "slack" : "emoji"}
+        replies={chatEnabled}
+        assistantName={assistantName}
+      />
+      {kind === "wechat" && (
+        <details className={DETAIL_DISCLOSURE}>
+          <summary className={DETAIL_SUMMARY}>
+            {t.studioPage.channels.wechat.limitsTitle}
+            <ChevronDown aria-hidden="true" className="ms-auto size-4 shrink-0 group-open:rotate-180" />
+          </summary>
+          <p className="pb-3 text-sm text-muted-foreground">{t.studioPage.channels.wechat.limitSingleConnection}</p>
+        </details>
       )}
     </div>
+  );
+  return (
+    <>
+      {replyPanel}
+      {accessSlot === undefined ? accessPanel : accessSlot && createPortal(accessPanel, accessSlot)}
+    </>
   );
 }
 
@@ -2273,73 +2288,40 @@ export function WhatsAppCloudChatSection({
 
   const chatUrl = `https://wa.me/${normalized}`;
   return (
-    <section className="flex flex-col gap-3 rounded-lg border border-border px-4 py-3">
-      <div>
-        <h3 className="text-sm font-semibold">{add.whatsappCloudChatTitle}</h3>
-        <p className="mt-1 text-xs text-muted-foreground">
-          {add.whatsappCloudChatHint}
-        </p>
-      </div>
-      <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
+    <section className="space-y-2">
+      <ChannelSettingRow label={add.whatsappCloudChatTitle} help={add.whatsappCloudChatHint}>
         <a
           href={chatUrl}
           target="_blank"
           rel="noreferrer"
-          aria-label={add.whatsappCloudOpenChat}
-          className="rounded-xl border border-border bg-white p-3"
+          className="inline-flex min-h-11 items-center gap-2 rounded-md border border-border px-3 text-sm font-medium hover:bg-muted md:min-h-9"
         >
-          <QRCodeSVG value={chatUrl} size={160} />
+          {add.whatsappCloudOpenChat}
+          <ExternalLink className="size-3" aria-hidden />
         </a>
-        <div className="flex min-w-0 flex-col gap-2">
-          <code className="break-all rounded bg-muted px-2 py-1.5 text-xs">
-            +{normalized}
-          </code>
+      </ChannelSettingRow>
+      <details>
+        <summary className="min-h-11 w-fit cursor-pointer py-3 text-sm font-medium md:min-h-8 md:py-2">
+          {t.studioPage.channels.whatsappCloudGroups.qrDetails}
+        </summary>
+        <div className="flex flex-col items-start gap-2 pb-3">
+          <span className="text-sm">+{normalized}</span>
           <a
             href={chatUrl}
             target="_blank"
             rel="noreferrer"
-            className="self-start rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted"
+            aria-label={add.whatsappCloudOpenChat}
+            className="rounded-xl border border-border bg-white p-3"
           >
-            {add.whatsappCloudOpenChat}
+            <QRCodeSVG value={chatUrl} size={160} />
           </a>
         </div>
-      </div>
+      </details>
     </section>
   );
 }
 
-/** A labelled checkbox with a hint line — used for the boolean config flags. */
-function ConfigToggle({
-  label,
-  hint,
-  checked,
-  disabled,
-  onChange,
-}: {
-  label: string;
-  hint: string;
-  checked: boolean;
-  disabled: boolean;
-  onChange: (v: boolean) => void;
-}) {
-  return (
-    <div className="flex flex-col gap-0.5">
-      <label className="flex items-center gap-2 text-sm">
-        <input
-          type="checkbox"
-          checked={checked}
-          disabled={disabled}
-          onChange={(e) => onChange(e.target.checked)}
-        />
-        <span>{label}</span>
-      </label>
-      <p className="text-xs text-muted-foreground pl-6">{hint}</p>
-    </div>
-  );
-}
-
-
-/** Telegram mention exceptions use the read-only group/topic inventory populated by the webhook. */
+/** Telegram mention exceptions use the webhook's group and topic inventory. */
 function TelegramMentionOverrides({
   config,
   saving,
@@ -2347,106 +2329,79 @@ function TelegramMentionOverrides({
 }: {
   config: ChannelIntegrationConfig;
   saving: boolean;
-  onChange: (next: RequireMentionOverride[]) => void;
+  onChange: (next: RequireMentionOverride[], location: RequireMentionOverride) => void;
 }) {
-  const t = useT();
-  const cfg = t.studioPage.channels.config;
-  const requireMention = config.requireMention ?? true;
+  const cfg = useT().studioPage.channels.config;
   const overrides = config.requireMentionOverrides ?? [];
-  const seenChats = config.seenChats ?? [];
-
-  const overrideKey = (chatId: string, topicId: number | null) =>
+  const seenGroups = (config.seenChats ?? [])
+    .filter((chat) => chat.chatType !== "p2p")
+    .sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt));
+  const overrideKey = (chatId: string, topicId: number | null | undefined) =>
     `${chatId}:${topicId ?? "all"}`;
-  const overrideSet = new Set(
-    overrides.map((o) => overrideKey(o.chatId, o.topicId ?? null)),
-  );
-  const effectLabel = requireMention
+  const overrideSet = new Set(overrides.map((item) => overrideKey(item.chatId, item.topicId)));
+  const effectLabel = (config.requireMention ?? true)
     ? cfg.overridesEffectDontRequire
     : cfg.overridesEffectRequire;
 
   function toggle(chatId: string, topicId: number | null): void {
-    const k = overrideKey(chatId, topicId);
+    const key = overrideKey(chatId, topicId);
+    const location = { chatId, topicId };
     onChange(
-      overrideSet.has(k)
-        ? overrides.filter((o) => overrideKey(o.chatId, o.topicId ?? null) !== k)
-        : [...overrides, { chatId, topicId }],
+      overrideSet.has(key)
+        ? overrides.filter((item) => overrideKey(item.chatId, item.topicId) !== key)
+        : [...overrides, location],
+      location,
     );
   }
 
   return (
-    <div className="flex flex-col gap-1.5">
-      <span className="text-sm">{cfg.overridesLabel}</span>
-      <p className="text-xs text-muted-foreground">
-        {cfg.overridesDescPrefix}{" "}
-        <span className="font-medium text-foreground">{effectLabel}</span>.
-      </p>
-      {seenChats.length === 0 ? (
-        <p className="text-xs italic text-muted-foreground">
-          {cfg.overridesNoGroups}
+    <div className="space-y-2 py-3">
+      <div>
+        <h3 className="text-sm font-medium">{cfg.overridesLabel}</h3>
+        <p className="mt-1 text-sm text-muted-foreground">
+          {cfg.overridesDescPrefix} {effectLabel}.
         </p>
+      </div>
+      {seenGroups.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{cfg.overridesNoGroups}</p>
       ) : (
-        <ul className="flex flex-col gap-1.5">
-          {[...seenChats]
-            .sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt))
-            .map((chat) => {
-              const wholeChat = overrideSet.has(overrideKey(chat.chatId, null));
-              return (
-                <li
-                  key={chat.chatId}
-                  className="rounded-md border border-border bg-background p-2 flex flex-col gap-1"
-                >
-                  <label className="flex items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      checked={wholeChat}
-                      disabled={saving}
-                      onChange={() => toggle(chat.chatId, null)}
-                    />
-                    <span className="font-medium">
-                      {chat.chatTitle ??
-                        format(cfg.overridesChatFallback, { id: chat.chatId })}
-                    </span>
-                    <span className="text-xs text-muted-foreground">
-                      {chat.isForum ? `${cfg.overridesForumLabel} · ` : ""}
-                      {chat.chatId}
-                    </span>
-                  </label>
-                  {chat.isForum && chat.topics.length > 0 && (
-                    <ul className="pl-6 flex flex-col gap-0.5">
-                      {[...chat.topics]
-                        .sort((a, b) => a.topicId - b.topicId)
-                        .map((topic) => (
-                          <li key={topic.topicId}>
-                            <label className="flex items-center gap-2 text-xs">
-                              <input
-                                type="checkbox"
-                                checked={overrideSet.has(
-                                  overrideKey(chat.chatId, topic.topicId),
-                                )}
-                                disabled={wholeChat || saving}
-                                onChange={() =>
-                                  toggle(chat.chatId, topic.topicId)
-                                }
-                              />
-                              <span>
-                                {topic.name ??
-                                  format(cfg.overridesTopicFallback, {
-                                    id: topic.topicId,
-                                  })}
-                              </span>
-                              {topic.name === null && (
-                                <span className="italic text-muted-foreground">
-                                  {cfg.overridesTopicNoNameNote}
-                                </span>
-                              )}
-                            </label>
-                          </li>
-                        ))}
-                    </ul>
-                  )}
-                </li>
-              );
-            })}
+        <ul className="space-y-2">
+          {seenGroups.map((chat) => {
+            const wholeChat = overrideSet.has(overrideKey(chat.chatId, null));
+            const topics = [...chat.topics].sort((a, b) => a.topicId - b.topicId);
+            return (
+              <li key={chat.chatId} className="rounded-lg border border-border p-3">
+                <ConfigToggle
+                  label={chat.chatTitle ?? format(cfg.overridesChatFallback, { id: chat.chatId })}
+                  checked={wholeChat}
+                  disabled={saving}
+                  onChange={() => toggle(chat.chatId, null)}
+                />
+                {chat.isForum && topics.length > 0 && (
+                  <ul className="space-y-1 border-s border-border ps-3">
+                    {topics.map((topic) => (
+                      <li key={topic.topicId}>
+                        <ConfigToggle
+                          label={topic.name ?? format(cfg.overridesTopicFallback, { id: topic.topicId })}
+                          hint={wholeChat ? cfg.overridesInherits : topic.name === null ? cfg.overridesTopicNoNameNote : undefined}
+                          checked={wholeChat || overrideSet.has(overrideKey(chat.chatId, topic.topicId))}
+                          disabled={wholeChat || saving}
+                          onChange={() => toggle(chat.chatId, topic.topicId)}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <details className="text-xs text-muted-foreground">
+                  <summary className="flex min-h-11 cursor-pointer items-center gap-1 md:min-h-7 [&::-webkit-details-marker]:hidden">
+                    <ChevronRight aria-hidden="true" className="size-3.5 in-open:rotate-90" />
+                    {cfg.overridesDetails}
+                  </summary>
+                  <code className="wrap-anywhere">{chat.chatId}</code>
+                </details>
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>
@@ -4010,10 +3965,8 @@ function customStatusTone(status: CustomChannelState["status"]): "on" | "off" | 
 /**
  * Custom bridge state card — what the bridge last published (`PUT /state`)
  * plus the API's liveness view of it. Polls `GET …/custom/state` every 2 s
- * while the detail panel is mounted. The latch is reset on the way IN (React
- * Strict Mode runs effect → cleanup → effect on mount; a cleanup-only latch
- * would leave `stopRef` true and the loop would exit on its first check — the
- * graded `strict-mode-unmount-latch` rule). Renders the action surface: a QR
+ * while the detail panel is mounted. Each polling effect owns its timer and
+ * in-flight response so a cleaned-up poll cannot affect the next one. Renders the action surface: a QR
  * (`imageDataUrl` wins, else `url`/`text` rendered as a QR by the client), an
  * input field that answers through `POST …/custom/input`, or a
  * confirm-on-device note. "Bridge offline" shows whenever `online` is false,
@@ -4040,29 +3993,26 @@ export function CustomBridgeSection({
   const [rotateError, setRotateError] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [disconnectError, setDisconnectError] = useState(false);
-  const stopRef = useRef(false);
-
   useEffect(() => {
-    // Clear the latch on the way IN — see the component comment.
-    stopRef.current = false;
+    let stopped = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     async function tick(): Promise<void> {
-      if (stopRef.current) return;
+      if (stopped) return;
       try {
         const next = await getCustomChannelState(workspaceId, channelId);
-        if (stopRef.current) return;
+        if (stopped) return;
         setState(next);
         setLoadError(false);
       } catch {
-        if (stopRef.current) return;
+        if (stopped) return;
         setLoadError(true);
       }
-      if (stopRef.current) return;
+      if (stopped) return;
       timer = setTimeout(() => void tick(), 2000);
     }
     void tick();
     return () => {
-      stopRef.current = true;
+      stopped = true;
       if (timer) clearTimeout(timer);
     };
   }, [workspaceId, channelId]);
@@ -4140,36 +4090,18 @@ export function CustomBridgeSection({
     action?.kind === "qr" && !action.imageDataUrl ? (action.url ?? action.text ?? null) : null;
 
   return (
-    <div className="flex flex-col gap-3 rounded-lg border border-border px-4 py-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-          {c.stateTitle}
-        </span>
-        <span className={pillCls(customStatusTone(status))}>{c.status[status]}</span>
-        <span className={pillCls(online ? "on" : "attention")}>
-          {online ? c.online : c.offline}
-        </span>
-        {state?.bridgeVersion && (
-          <span
-            className="text-[11px] font-mono text-muted-foreground"
-            title={c.bridgeVersion}
-          >
-            {state.bridgeVersion}
-          </span>
-        )}
-      </div>
+    <section className="flex flex-col gap-3">
+      <ChannelSettingRow label={c.stateTitle} hint={state?.accountLabel ?? undefined}>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className={pillCls(customStatusTone(status))}>{c.status[status]}</span>
+          <span className={pillCls(online ? "on" : "attention")}>{online ? c.online : c.offline}</span>
+        </div>
+      </ChannelSettingRow>
 
-      {loadError && <p className="text-xs text-destructive">{c.stateError}</p>}
+      {loadError && <p className="text-sm text-destructive" role="alert">{c.stateError}</p>}
 
       {state && !state.lastSeenAt && (
         <p className="text-xs text-muted-foreground">{c.neverSeen}</p>
-      )}
-
-      {state?.accountLabel && (
-        <p className="text-sm">
-          <span className="text-muted-foreground">{c.accountLabel}: </span>
-          <span className="font-medium">{state.accountLabel}</span>
-        </p>
       )}
 
       {state?.message && <p className="text-sm">{state.message}</p>}
@@ -4222,12 +4154,12 @@ export function CustomBridgeSection({
               placeholder={c.inputPlaceholder}
               aria-label={action.prompt}
               disabled={inputSending}
-              className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1.5 text-[16px] md:text-sm font-mono"
+              className="min-h-11 min-w-0 flex-1 rounded-md border border-input bg-background px-3 text-[16px] md:min-h-9 md:text-sm"
             />
             <button
               type="submit"
               disabled={!inputValue.trim() || inputSending}
-              className="rounded-md bg-action px-3 py-1.5 text-sm font-medium text-action-foreground disabled:opacity-50"
+              className="min-h-11 rounded-md bg-action px-3 text-sm font-medium text-action-foreground disabled:opacity-50 md:min-h-9"
             >
               {inputSending ? c.inputSending : c.inputSubmit}
             </button>
@@ -4248,12 +4180,6 @@ export function CustomBridgeSection({
         </p>
       )}
 
-      {state?.lastSeenAt && (
-        <p className="text-[11px] text-muted-foreground">
-          {c.lastSeen}: {new Date(state.lastSeenAt).toLocaleString()}
-        </p>
-      )}
-
       {newToken && (
         <div className="rounded-md bg-emerald-500/5 p-3 flex flex-col gap-2">
           <BridgeTokenReveal
@@ -4265,36 +4191,45 @@ export function CustomBridgeSection({
           <button
             type="button"
             onClick={() => setNewToken(null)}
-            className="self-start text-xs font-medium rounded-md border border-border px-2 py-1 hover:bg-muted"
+            className="min-h-11 self-start rounded-md border border-border px-3 text-sm font-medium hover:bg-muted md:min-h-9"
           >
             {c.dismiss}
           </button>
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2">
-        <button
-          type="button"
-          onClick={() => void rotate()}
-          disabled={rotating}
-          className="text-xs font-medium rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50"
-        >
-          {c.rotateToken}
-        </button>
-        <button
-          type="button"
-          onClick={() => void disconnect()}
-          disabled={disconnecting || status === "disconnected"}
-          className="text-xs font-medium rounded-md border border-border px-2 py-1 text-destructive/80 hover:bg-muted hover:text-destructive disabled:opacity-50"
-        >
-          {c.disconnect}
-        </button>
-        {rotateError && <span className="text-xs text-destructive">{c.rotateError}</span>}
-        {disconnectError && (
-          <span className="text-xs text-destructive">{c.disconnectError}</span>
+      <details>
+        <summary className="min-h-11 w-fit cursor-pointer py-3 text-sm font-medium md:min-h-8 md:py-2">{c.manageConnection}</summary>
+        {state && (
+          <dl className="mb-3 grid gap-2 text-xs text-muted-foreground sm:grid-cols-2">
+            {state.bridgeVersion && <div><dt>{c.bridgeVersion}</dt><dd className="break-all font-mono">{state.bridgeVersion}</dd></div>}
+            {state.lastSeenAt && <div><dt>{c.lastSeen}</dt><dd><time dateTime={state.lastSeenAt}>{new Date(state.lastSeenAt).toLocaleString()}</time></dd></div>}
+          </dl>
         )}
-      </div>
-    </div>
+        <div className="flex flex-wrap items-center gap-2 pb-3">
+          <button
+            type="button"
+            onClick={() => void rotate()}
+            disabled={rotating}
+            className="min-h-11 rounded-md border border-border px-3 text-sm font-medium hover:bg-muted disabled:opacity-50 md:min-h-9"
+          >
+            {c.rotateToken}
+          </button>
+          <button
+            type="button"
+            onClick={() => void disconnect()}
+            disabled={disconnecting || status === "disconnected"}
+            className="min-h-11 rounded-md border border-border px-3 text-sm font-medium text-destructive hover:bg-muted disabled:opacity-50 md:min-h-9"
+          >
+            {c.disconnect}
+          </button>
+          {rotateError && <p className="text-sm text-destructive" role="alert">{c.rotateError}</p>}
+          {disconnectError && (
+            <p className="text-sm text-destructive" role="alert">{c.disconnectError}</p>
+          )}
+        </div>
+      </details>
+    </section>
   );
 }
 
@@ -4328,6 +4263,12 @@ function WhatsappAccessControl({
   const numberMode = mode === "blocklist";
   const numbers = numberMode ? config.blockedNumbers : config.allowedNumbers;
   const showNumbers = mode === "allowlist" || mode === "blocklist";
+  const modeHelp = {
+    allow_all: acc.everyoneDesc,
+    allowlist: acc.numbersDesc,
+    blocklist: acc.blockDesc,
+    group_members: acc.groupMembersDesc,
+  }[mode];
 
   function addNumber(value: string): void {
     const digits = value.replace(/\D/g, "");
@@ -4336,9 +4277,14 @@ function WhatsappAccessControl({
   }
 
   return (
-    <div className="mt-1 flex flex-col gap-1.5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <span className="text-sm">{acc.label}</span>
+    <div className="space-y-2">
+      <ChannelSettingRow label={acc.label} help={
+        <div className="space-y-2">
+          <p>{modeHelp}</p>
+          {(mode === "allowlist" || mode === "group_members") && <p>{acc.lidNote}</p>}
+          {showNumbers && <p>{acc.numberHint}</p>}
+        </div>
+      }>
         <Select
           items={[
             { value: "allow_all", label: acc.everyone },
@@ -4349,10 +4295,11 @@ function WhatsappAccessControl({
           value={mode}
           disabled={busy}
           onValueChange={(v) => {
-            if (v) onSave(v as WhatsappBotAccessMode, numbers);
+            if (v && v !== mode) onSave(v as WhatsappBotAccessMode,
+              v === "blocklist" ? config.blockedNumbers : config.allowedNumbers);
           }}
         >
-          <SelectTrigger size="sm" className="w-full text-[16px] sm:w-auto sm:min-w-[13rem] md:text-sm">
+          <SelectTrigger aria-label={acc.label} size="sm" className="min-h-11 w-full text-[16px] sm:w-auto sm:min-w-48 md:min-h-9 md:text-sm">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -4362,19 +4309,7 @@ function WhatsappAccessControl({
             <SelectItem value="group_members">{acc.groupMembers}</SelectItem>
           </SelectContent>
         </Select>
-      </div>
-      <p className="text-xs italic text-muted-foreground">
-        {mode === "allowlist"
-          ? acc.numbersDesc
-          : mode === "blocklist"
-            ? acc.blockDesc
-            : mode === "group_members"
-              ? acc.groupMembersDesc
-              : acc.everyoneDesc}
-      </p>
-      {(mode === "allowlist" || mode === "group_members") && (
-        <p className="text-xs text-muted-foreground">{acc.lidNote}</p>
-      )}
+      </ChannelSettingRow>
       {showNumbers && (
         <div className="flex flex-col gap-1.5">
           {numbers.length > 0 && (
@@ -4395,9 +4330,9 @@ function WhatsappAccessControl({
                         numbers.filter((_, j) => j !== i),
                       )
                     }
-                    className="text-muted-foreground hover:text-destructive disabled:opacity-50"
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-destructive disabled:opacity-50 md:min-h-8 md:min-w-8"
                   >
-                    ×
+                    <X className="size-4" aria-hidden />
                   </button>
                 </span>
               ))}
@@ -4412,425 +4347,337 @@ function WhatsappAccessControl({
               addNumber(input.value);
               input.value = "";
             }}
-            className="flex items-center gap-2"
+            className="flex flex-wrap items-center gap-2"
           >
             <input
               name="waAccessNumber"
               type="text"
               inputMode="numeric"
               disabled={busy}
+              aria-label={acc.numberLabel}
               placeholder={acc.numberPlaceholder}
-              className="w-44 rounded-md border border-border bg-background px-2 py-1 font-mono text-[16px] md:text-sm"
+              className="min-h-11 min-w-0 flex-1 rounded-md border border-input bg-background px-3 text-[16px] md:min-h-9 md:text-sm"
             />
             <button
               type="submit"
               disabled={busy}
-              className="rounded-md border border-border px-2.5 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50"
+              className="min-h-11 rounded-md border border-border px-3 text-sm font-medium hover:bg-muted disabled:opacity-50 md:min-h-9"
             >
               {numberMode ? acc.blockNumber : acc.addNumber}
             </button>
           </form>
-          <p className="text-xs text-muted-foreground">{acc.numberHint}</p>
         </div>
       )}
     </div>
   );
 }
 
-/**
- * Acknowledgment reaction — the emoji reacted to the inbound message when the
- * bot starts working. Mirrors the Telegram/Slack "Acknowledgment reaction"
- * control (the WhatsApp adapter supports `sendReaction`).
- */
-function WhatsappAckReaction({
-  value,
-  busy,
-  onSave,
-}: {
-  value: string;
-  busy: boolean;
-  onSave: (emoji: string) => void;
-}) {
-  const t = useT();
-  const cfg = t.studioPage.channels.config;
-  const hint = t.studioPage.ingestRules.whatsapp.bot.ackHint;
-  const [draft, setDraft] = useState(value);
-
-  useEffect(() => {
-    setDraft(value);
-  }, [value]);
-
-  return (
-    <div className="flex flex-col gap-1">
-      <span className="text-sm">{cfg.ackLabel}</span>
-      <p className="text-xs text-muted-foreground">{hint}</p>
-      <div className="flex flex-wrap items-center gap-2">
-        <input
-          type="text"
-          value={draft}
-          disabled={busy}
-          placeholder="👀"
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={() => {
-            if (draft !== value) onSave(draft);
-          }}
-          className="w-32 rounded-md border border-border bg-background px-2 py-1 font-mono text-[16px] md:text-sm"
-        />
-        {["👀", "🧠", "👍"].map((emoji) => (
-          <button
-            key={emoji}
-            type="button"
-            disabled={busy}
-            onClick={() => onSave(emoji)}
-            className="rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
-          >
-            {emoji}
-          </button>
-        ))}
-        {value ? (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onSave("")}
-            className="text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
-          >
-            {cfg.ackClear}
-          </button>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
-/**
- * Per-group reply opt-in — which group chats the bot answers in (consulted when
- * the send scope is `dm_and_groups`). The WhatsApp analogue of Telegram's
- * per-chat / per-topic overrides; WhatsApp groups have no topics, so it is a
- * flat group checklist. Group inventory comes from the seen-group list.
- */
 function WhatsappGroupOptIn({
-  workspaceId,
+  groups,
   selected,
   busy,
   onSave,
 }: {
-  workspaceId: string;
+  groups: WhatsappGroup[] | undefined;
   selected: string[];
   busy: boolean;
   onSave: (groupOptIn: string[]) => void;
 }) {
-  const t = useT();
-  const wa = t.studioPage.ingestRules.whatsapp;
-  const bot = wa.bot;
-  const [groups, setGroups] = useState<WhatsappGroup[] | null>(null);
-
-  useEffect(() => {
-    getWhatsappIngest(workspaceId)
-      .then((s) => setGroups(s.groups))
-      .catch(() => setGroups([]));
-  }, [workspaceId]);
-
-  function toggle(chatJid: string): void {
-    const next = selected.includes(chatJid)
-      ? selected.filter((j) => j !== chatJid)
-      : [...selected, chatJid];
-    onSave(next);
-  }
-
+  const wa = useT().studioPage.ingestRules.whatsapp;
   return (
-    <div className="flex flex-col gap-1.5">
-      <span className="text-sm">{bot.groupOptInTitle}</span>
-      <p className="text-xs text-muted-foreground">{bot.groupOptInHint}</p>
-      {groups === null ? (
-        <p className="text-xs text-muted-foreground">{wa.working}</p>
-      ) : groups.length === 0 ? (
-        <p className="text-xs text-muted-foreground">{bot.groupOptInEmpty}</p>
-      ) : (
-        <div className="flex flex-col gap-1 rounded-md border border-border p-2">
-          {groups.map((g) => (
-            <label
-              key={g.chatJid}
-              className="flex items-center gap-2 text-xs"
-            >
-              <input
-                type="checkbox"
-                disabled={busy}
-                checked={selected.includes(g.chatJid)}
-                onChange={() => toggle(g.chatJid)}
-              />
-              <span className="truncate">{g.title ?? wa.untitledGroup}</span>
-            </label>
-          ))}
-        </div>
+    <section className="space-y-2">
+      <h3 className="text-sm font-semibold">{wa.bot.groupOptInTitle}</h3>
+      <p className="text-sm text-muted-foreground">{wa.bot.groupOptInHint}</p>
+      {groups && groups.length === 0 && (
+        <p className="text-sm text-muted-foreground">{wa.bot.groupOptInEmpty}</p>
       )}
-    </div>
+      {groups && groups.length > 0 && (
+        <ul className="divide-y divide-border rounded-lg border border-border px-3">
+          {groups.map((group) => (
+            <li key={group.chatJid} className="py-1">
+              <ConfigToggle
+                label={group.title || wa.untitledGroup}
+                checked={selected.includes(group.chatJid)}
+                disabled={busy}
+                onChange={(checked) => onSave(checked
+                  ? [...selected, group.chatJid]
+                  : selected.filter((jid) => jid !== group.chatJid))}
+              />
+              <details className="text-xs text-muted-foreground">
+                <summary className="min-h-11 cursor-pointer px-2 py-2 md:min-h-8">{wa.bot.groupDetails}</summary>
+                <code className="block break-all px-2 pb-2">{group.chatJid}</code>
+              </details>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 
-function WhatsappRepliesSection({ workspaceId }: { workspaceId: string }) {
+function WhatsappRepliesSection({
+  workspaceId,
+  groups,
+  accessSlot,
+  assistantName,
+  onChatChanged,
+}: {
+  workspaceId: string;
+  groups?: WhatsappGroup[];
+  accessSlot?: HTMLDivElement | null;
+  assistantName?: string;
+  onChatChanged?: (enabled: boolean) => void;
+}) {
   const t = useT();
-  const bot = t.studioPage.ingestRules.whatsapp.bot;
+  const wa = t.studioPage.ingestRules.whatsapp;
+  const bot = wa.bot;
   const [config, setConfig] = useState<WhatsappBotConfig | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [replyError, setReplyError] = useState(false);
+  const [accessError, setAccessError] = useState(false);
   const [newType, setNewType] = useState("is_dm");
   const [keywords, setKeywords] = useState("");
+  const locked = useRef(false);
 
-  const load = useCallback(() => {
-    getWhatsappBot(workspaceId)
-      .then(setConfig)
-      .catch(() => setConfig(null));
+  const load = useCallback(async () => {
+    const next = await getWhatsappBot(workspaceId);
+    setConfig(next);
+    setLoadError(false);
+    return next;
   }, [workspaceId]);
 
   useEffect(() => {
-    load();
+    void load().catch(() => setLoadError(true));
   }, [load]);
 
-  async function run(fn: () => Promise<unknown>) {
+  async function run(
+    fn: () => Promise<unknown>,
+    setError = setReplyError,
+    onSaved?: (config: WhatsappBotConfig) => void,
+  ): Promise<boolean> {
+    if (locked.current) return false;
+    locked.current = true;
     setBusy(true);
     setError(false);
     try {
       await fn();
-      load();
+      const persisted = await load();
+      onSaved?.(persisted);
+      return true;
     } catch {
       setError(true);
+      return false;
     } finally {
+      locked.current = false;
       setBusy(false);
     }
   }
 
-  const triggerLabel = (ft: string): string =>
-    ft === "is_dm"
-      ? bot.triggerIsDm
-      : ft === "is_mention"
-        ? bot.triggerIsMention
-        : ft === "keyword_match"
-          ? bot.triggerKeyword
-          : ft === "always"
-            ? bot.triggerAlways
-            : ft;
-
+  const triggerLabels: Record<string, string> = {
+    is_dm: bot.triggerIsDm,
+    is_mention: bot.triggerIsMention,
+    keyword_match: bot.triggerKeyword,
+    always: bot.triggerAlways,
+  };
   const chatEnabled = config?.chatEnabled ?? false;
+  const groupReplies = config?.sendScope === "dm_and_groups";
+  const mentioned = groupReplies && config.triggers.some((trigger) => trigger.filterType === "is_mention");
+  const exampleText = t.studioPage.channels.config.preview.whatsapp.prompt.toLowerCase();
+  const groupTriggerMatches = config?.triggers.some((trigger) => {
+    if (trigger.filterType === "always" || trigger.filterType === "is_mention") return true;
+    const words = trigger.filterParams.keywords;
+    return trigger.filterType === "keyword_match" && Array.isArray(words)
+      && words.some((word) => typeof word === "string" && word.trim() && exampleText.includes(word.toLowerCase()));
+  });
+  const previewReplies = Boolean(assistantName && config?.connected && chatEnabled
+    && (!groupReplies || (config.groupOptIn.length > 0 && groupTriggerMatches)));
+
+  const access = (
+    <div className="space-y-2">
+      {chatEnabled && config ? (
+        <WhatsappAccessControl config={config} busy={busy}
+          onSave={(mode, numbers) => void run(() => setWhatsappBotAccess(workspaceId, mode, numbers), setAccessError)} />
+      ) : config ? (
+        <ChannelSettingRow label={bot.accessReadOnlyTitle} hint={bot.accessReadOnlyHint} />
+      ) : null}
+      {accessError && <p className="text-sm text-destructive" role="alert">{bot.error}</p>}
+    </div>
+  );
 
   return (
-    <div className="flex flex-col gap-3 rounded-lg border border-border px-4 py-3">
-      <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-        {t.studioPage.channels.config.title}
-      </div>
-
-      {/* Enable replies — the `chat` capability toggle, styled like the other
-          channels' bot-behavior toggles (ConfigToggle). */}
+    <div className="space-y-3">
       <ConfigToggle
         label={bot.enableLabel}
-        hint={bot.enableHint}
+        hint={chatEnabled ? bot.enableHint : bot.disabledHint}
         checked={chatEnabled}
         disabled={busy || !config?.connected}
-        onChange={(v) =>
-          void run(() =>
-            v
-              ? enableWhatsappBot(workspaceId, "dm")
-              : disableWhatsappBot(workspaceId),
-          )
-        }
+        onChange={(enabled) => void run(
+          () => enabled ? enableWhatsappBot(workspaceId, "dm") : disableWhatsappBot(workspaceId),
+          setReplyError,
+          (persisted) => onChatChanged?.(persisted.chatEnabled),
+        )}
       />
+      {loadError && (
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-sm text-destructive" role="alert">{wa.loadError}</p>
+          <button type="button" onClick={() => void load().catch(() => setLoadError(true))}
+            className="min-h-11 rounded-md border border-border px-3 text-sm hover:bg-muted md:min-h-9">{bot.retry}</button>
+        </div>
+      )}
 
       {chatEnabled && config && (
         <>
-          {/* Acknowledgment reaction (emoji reacted when the bot starts). */}
-          <WhatsappAckReaction
-            value={config.ackReaction}
-            busy={busy}
-            onSave={(emoji) =>
-              run(() => setWhatsappBotBehavior(workspaceId, { ackReaction: emoji }))
-            }
+          <ConfigToggle
+            label={bot.groupRepliesLabel}
+            hint={bot.groupWarning}
+            checked={groupReplies}
+            disabled={busy}
+            onChange={(enabled) => void run(() => enableWhatsappBot(
+              workspaceId,
+              (enabled ? "dm_and_groups" : "dm") satisfies WhatsappBotSendScope,
+            ))}
           />
-
-          {/* Reply scope — label left, control right (Telegram parity). */}
-          <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
-            <span className="text-muted-foreground">{bot.scopeLabel}</span>
-            <Select
-              items={[
-                { value: "dm", label: bot.scopeDm },
-                { value: "dm_and_groups", label: bot.scopeGroups },
-              ]}
-              value={config.sendScope}
-              disabled={busy}
-              onValueChange={(v) => {
-                if (v) void run(() => enableWhatsappBot(workspaceId, v as WhatsappBotSendScope));
-              }}
-            >
-              <SelectTrigger size="sm" className="w-full text-[16px] sm:w-auto sm:min-w-[13rem] md:text-sm">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="dm">{bot.scopeDm}</SelectItem>
-                <SelectItem value="dm_and_groups">{bot.scopeGroups}</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          {config.sendScope === "dm_and_groups" && (
-            <>
-              <p className="text-xs text-amber-600 dark:text-amber-400">
-                {bot.groupWarning}
-              </p>
-              <WhatsappGroupOptIn
-                workspaceId={workspaceId}
-                selected={config.groupOptIn}
-                busy={busy}
-                onSave={(groupOptIn) =>
-                  run(() => setWhatsappBotBehavior(workspaceId, { groupOptIn }))
-                }
-              />
-            </>
+          {groupReplies && (
+            <WhatsappGroupOptIn selected={config.groupOptIn} groups={groups} busy={busy}
+              onSave={(groupOptIn) => void run(() => setWhatsappBotBehavior(workspaceId, { groupOptIn }))} />
           )}
-
-          <WhatsappAccessControl
-            config={config}
-            busy={busy}
-            onSave={(mode, numbers) =>
-              run(() => setWhatsappBotAccess(workspaceId, mode, numbers))
-            }
+          <ChannelReactionSetting
+            value={config.ackReaction}
+            disabled={busy}
+            format="emoji"
+            hint={bot.ackHint}
+            onSave={(emoji) => run(() => setWhatsappBotBehavior(workspaceId, { ackReaction: emoji }))}
           />
-
-          {/* Reply triggers (WhatsApp's bot-behavior analogue of Telegram's
-              per-chat overrides). */}
-          <div className="flex flex-col gap-1.5">
-            <span className="text-sm">{bot.triggersTitle}</span>
-            {config.triggers.length === 0 ? (
-              <p className="text-xs text-muted-foreground">{bot.triggersEmpty}</p>
-            ) : (
-              <ul className="flex flex-col gap-1">
-                {config.triggers.map((tr) => {
-                  const kw = (tr.filterParams as { keywords?: unknown }).keywords;
-                  return (
-                    <li key={tr.id} className="flex items-center gap-2 text-xs">
-                      <span className="font-medium">{triggerLabel(tr.filterType)}</span>
-                      {tr.filterType === "keyword_match" && Array.isArray(kw) && (
-                        <span className="font-mono text-muted-foreground">
-                          {(kw as string[]).join(", ")}
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() =>
-                          void run(() => deleteWhatsappBotTrigger(workspaceId, tr.id))
-                        }
-                        className="ml-auto text-muted-foreground hover:text-destructive disabled:opacity-50"
-                      >
-                        {bot.remove}
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-
-            <div className="flex flex-wrap items-center gap-2">
-              <Select items={[{ value: "is_dm", label: bot.triggerIsDm }, { value: "is_mention", label: bot.triggerIsMention }, { value: "keyword_match", label: bot.triggerKeyword }, { value: "always", label: bot.triggerAlways }]} value={newType} onValueChange={(v) => v && setNewType(v)}>
-                <SelectTrigger size="sm" className="w-full text-[16px] sm:w-auto sm:min-w-[11rem] md:text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="is_dm">{bot.triggerIsDm}</SelectItem>
-                  <SelectItem value="is_mention">{bot.triggerIsMention}</SelectItem>
-                  <SelectItem value="keyword_match">{bot.triggerKeyword}</SelectItem>
-                  <SelectItem value="always">{bot.triggerAlways}</SelectItem>
-                </SelectContent>
-              </Select>
-              {newType === "keyword_match" && (
-                <input
-                  type="text"
-                  value={keywords}
-                  onChange={(e) => setKeywords(e.target.value)}
-                  placeholder={bot.keywordsPlaceholder}
-                  className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1 text-[16px] md:text-xs"
-                />
+          <details>
+            <summary className="min-h-11 w-fit cursor-pointer py-3 text-sm font-medium md:min-h-8 md:py-2">{bot.triggersTitle}</summary>
+            <div className="space-y-3 pb-3">
+              {config.triggers.length === 0 ? (
+                <p className="text-sm text-muted-foreground">{bot.groupTriggersEmpty}</p>
+              ) : (
+                <ul className="divide-y divide-border">
+                  {config.triggers.map((trigger) => {
+                    const words = trigger.filterParams.keywords;
+                    return (
+                      <li key={trigger.id} className="flex flex-wrap items-center gap-2 py-1 text-sm">
+                        <span className="font-medium">{triggerLabels[trigger.filterType] ?? trigger.filterType}</span>
+                        {trigger.filterType === "keyword_match" && Array.isArray(words) && (
+                          <span className="min-w-0 break-words text-muted-foreground">{words.join(", ")}</span>
+                        )}
+                        <button type="button" disabled={busy}
+                          onClick={() => void run(() => deleteWhatsappBotTrigger(workspaceId, trigger.id))}
+                          className="ml-auto min-h-11 rounded-md px-2 text-muted-foreground hover:bg-muted hover:text-destructive disabled:opacity-50 md:min-h-9">
+                          {bot.remove}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
               )}
-              <button
-                type="button"
-                disabled={busy || (newType === "keyword_match" && !keywords.trim())}
-                onClick={() =>
-                  void run(() =>
-                    addWhatsappBotTrigger(
-                      workspaceId,
-                      newType,
-                      newType === "keyword_match"
-                        ? {
-                            keywords: keywords
-                              .split(",")
-                              .map((s) => s.trim())
-                              .filter(Boolean),
-                          }
-                        : {},
-                    ),
-                  )
-                }
-                className="rounded-md bg-action px-2.5 py-1 text-xs font-medium text-action-foreground disabled:opacity-50"
-              >
-                {bot.add}
-              </button>
+
+              <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => {
+                event.preventDefault();
+                const words = keywords.split(",").map((word) => word.trim()).filter(Boolean);
+                if (newType === "keyword_match" && !words.length) return;
+                void run(() => addWhatsappBotTrigger(workspaceId, newType,
+                  newType === "keyword_match" ? { keywords: words } : {}));
+              }}>
+                <Select items={triggerLabels} value={newType} disabled={busy} onValueChange={(value) => { if (value) setNewType(value); }}>
+                  <SelectTrigger size="sm" aria-label={bot.triggerTypeLabel} className="min-h-11 w-full text-[16px] sm:w-auto sm:min-w-40 md:min-h-9 md:text-sm">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {Object.entries(triggerLabels).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+                {newType === "keyword_match" && (
+                  <input type="text" value={keywords} aria-label={bot.triggerKeyword} disabled={busy}
+                    onChange={(event) => setKeywords(event.target.value)} placeholder={bot.keywordsPlaceholder}
+                    className="min-h-11 min-w-0 flex-1 rounded-md border border-input bg-background px-3 text-[16px] md:min-h-9 md:text-sm" />
+                )}
+                <button type="submit" disabled={busy || (newType === "keyword_match" && !keywords.trim())}
+                  className="min-h-11 rounded-md border border-border px-3 text-sm font-medium hover:bg-muted disabled:opacity-50 md:min-h-9">
+                  {bot.add}
+                </button>
+              </form>
             </div>
-          </div>
+          </details>
         </>
       )}
-
-      {error && <p className="text-xs text-destructive">{bot.error}</p>}
+      {replyError && <p className="text-sm text-destructive" role="alert">{bot.error}</p>}
+      {config && <ChannelMessagePreview kind="whatsapp" layout={groupReplies ? "group" : "direct"}
+        assistantName={assistantName} mentioned={mentioned} reaction={config.ackReaction} replies={previewReplies} />}
+      {accessSlot === undefined ? access : accessSlot && createPortal(access, accessSlot)}
     </div>
   );
 }
 
-/**
- * WhatsApp card config wrapper. Surfaces the live connection state so a
- * phone-side logout (device unlinked in the WhatsApp app → the integration
- * flips to `revoked` server-side) shows a reconnect prompt instead of stale
- * controls. Re-checks on focus / visibility / a light interval — the old
- * standalone panel did this; the channel card otherwise only loads on mount.
- * When connected, renders the replies (bot) config. Group ingestion lives on
- * the Studio → Events page now (the Channels/Events split — Channels owns the
- * chat/broadcast surface, Events owns ingestion).
- */
-function WhatsappCardSection({ workspaceId }: { workspaceId: string }) {
+/** Keep the linked number and group roster current while the channel is open. */
+function WhatsappCardSection({
+  workspaceId,
+  accessSlot,
+  assistantName,
+  onChatChanged,
+  canManage = true,
+}: {
+  workspaceId: string;
+  accessSlot?: HTMLDivElement | null;
+  assistantName?: string;
+  onChatChanged?: (enabled: boolean) => void;
+  canManage?: boolean;
+}) {
   const t = useT();
   const wa = t.studioPage.ingestRules.whatsapp;
-  const [connected, setConnected] = useState<boolean | null>(null);
+  const [status, setStatus] = useState<Awaited<ReturnType<typeof getWhatsappIngest>> | null>(null);
+  const [loadError, setLoadError] = useState(false);
 
   const refresh = useCallback(() => {
-    getWhatsappIngest(workspaceId)
-      .then((s) => setConnected(s.connected))
-      .catch(() => setConnected(false));
+    getWhatsappIngest(workspaceId).then((next) => {
+      setStatus(next);
+      setLoadError(false);
+    }).catch(() => setLoadError(true));
   }, [workspaceId]);
 
   useEffect(() => {
+    if (!canManage) return;
     refresh();
-  }, [refresh]);
-
-  useEffect(() => {
     const onVisible = () => {
       if (document.visibilityState === "visible") refresh();
     };
     window.addEventListener("focus", onVisible);
     document.addEventListener("visibilitychange", onVisible);
-    const id = window.setInterval(refresh, 30_000);
+    const id = window.setInterval(onVisible, 30_000);
     return () => {
       window.removeEventListener("focus", onVisible);
       document.removeEventListener("visibilitychange", onVisible);
       window.clearInterval(id);
     };
-  }, [refresh]);
+  }, [canManage, refresh]);
 
-  if (connected === false) {
+  if (!canManage) {
+    const note = <p className="text-sm text-muted-foreground">{wa.bot.adminOnly}</p>;
+    return <>{note}{accessSlot && createPortal(note, accessSlot)}</>;
+  }
+
+  if (status?.connected === false) {
     return (
-      <div className="flex flex-col gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-3">
-        <p className="text-xs text-amber-600 dark:text-amber-400">
-          {wa.disconnectedNote}
-        </p>
-        <WhatsappConnectTab workspaceId={workspaceId} onConnected={refresh} initialMode="linked" />
-      </div>
+      <>
+        <div className="space-y-3 rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-3">
+          <p className="text-sm text-amber-700 dark:text-amber-400">{wa.disconnectedNote}</p>
+          <WhatsappConnectTab workspaceId={workspaceId} onConnected={refresh} initialMode="linked" />
+        </div>
+        {accessSlot && createPortal(<p className="text-sm text-muted-foreground">{wa.disconnectedNote}</p>, accessSlot)}
+      </>
     );
   }
 
-  return <WhatsappRepliesSection workspaceId={workspaceId} />;
+  return (
+    <>
+      {loadError && <p className="text-sm text-destructive" role="alert">{wa.loadError}</p>}
+      <WhatsappRepliesSection workspaceId={workspaceId} groups={status?.groups}
+        accessSlot={accessSlot} assistantName={assistantName} onChatChanged={onChatChanged} />
+    </>
+  );
 }
 
 /**
@@ -4839,13 +4686,15 @@ function WhatsappCardSection({ workspaceId }: { workspaceId: string }) {
  * Non-members always use the isolated external-guest lane, even when the
  * operator opens the inbox to anyone.
  */
-function EmailInboxSection({
+export function EmailInboxSection({
   workspaceId,
   channel,
   inbox,
   assistants,
   onChannelUpdated,
   onChanged,
+  accessSlot,
+  routingSlot,
 }: {
   workspaceId: string;
   channel: Channel;
@@ -4853,33 +4702,27 @@ function EmailInboxSection({
   assistants: StudioAssistantSummary[];
   onChannelUpdated?: (channel: Channel) => void;
   onChanged?: () => void | Promise<void>;
+  accessSlot?: HTMLDivElement | null;
+  routingSlot?: HTMLDivElement | null;
 }) {
   const t = useT();
   const em = t.studioPage.channels.email;
   const address = inbox?.address ?? channel.displayName;
-  const allowlist = useMemo(() => inbox?.allowlist ?? [], [inbox]);
-  const senderRoutes = useMemo(() => inbox?.senderRoutes ?? [], [inbox]);
+  const allowlist = inbox?.allowlist ?? [];
+  const senderRoutes = inbox?.senderRoutes ?? [];
   const [newContact, setNewContact] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [accessSaving, setAccessSaving] = useState(false);
-  const [handlerSaving, setHandlerSaving] = useState(false);
-  const [ingestSaving, setIngestSaving] = useState(false);
-  const [selectedHandlerId, setSelectedHandlerId] = useState(
-    inbox?.assistantId ?? "",
-  );
-  const [selectedAccessMode, setSelectedAccessMode] = useState<
-    "allowlist" | "allow_all"
-  >(inbox?.accessMode ?? "allowlist");
-  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState<string | null>(null);
+  const mutation = useRef(false);
+  const [errors, setErrors] = useState<Partial<Record<string, string>>>({});
   const [copied, setCopied] = useState(false);
+  const [selectedHandlerId, setSelectedHandlerId] = useState(inbox?.assistantId ?? "");
+  const [selectedAccessMode, setSelectedAccessMode] = useState(inbox?.accessMode ?? "allowlist");
   const assistantItems = useMemo(
     () => Object.fromEntries(assistants.map((assistant) => [assistant.id, assistant.name])),
     [assistants],
   );
-  const senderRoutingItems = useMemo(
-    () => ({ __default__: em.defaultHandlerOption, ...assistantItems }),
-    [assistantItems, em.defaultHandlerOption],
-  );
+  const senderRoutingItems = { __default__: em.defaultHandlerOption, ...assistantItems };
+  const assistantName = assistants.find((assistant) => assistant.id === selectedHandlerId)?.name;
 
   useEffect(() => {
     setSelectedHandlerId(inbox?.assistantId ?? "");
@@ -4889,183 +4732,102 @@ function EmailInboxSection({
     setSelectedAccessMode(inbox?.accessMode ?? "allowlist");
   }, [inbox?.accessMode]);
 
-  function copyAddress(): void {
-    void navigator.clipboard.writeText(address).then(() => {
+  function setError(scope: string, message?: string): void {
+    setErrors((current) => ({ ...current, [scope]: message }));
+  }
+
+  async function copyAddress(): Promise<void> {
+    setError("address");
+    try {
+      await navigator.clipboard.writeText(address);
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    });
-  }
-
-  async function saveAllowlist(next: string[]): Promise<void> {
-    setSaving(true);
-    setError(null);
-    try {
-      await updateEmailInbox({ workspaceId, channelId: channel.id, allowlist: next });
-      await onChanged?.();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function saveAccessMode(next: "allowlist" | "allow_all"): Promise<void> {
-    const previous = selectedAccessMode;
-    setSelectedAccessMode(next);
-    setAccessSaving(true);
-    setError(null);
-    try {
-      await updateEmailInbox({ workspaceId, channelId: channel.id, accessMode: next });
-      await onChanged?.();
+      window.setTimeout(() => setCopied(false), 2000);
     } catch {
-      setSelectedAccessMode(previous);
-      setError(em.saveError);
-    } finally {
-      setAccessSaving(false);
+      setError("address", em.copyAddressError);
     }
   }
 
-  async function saveSenderRoute(email: string, assistantId: string | null): Promise<void> {
-    const next = senderRoutes.filter((route) => route.email !== email);
-    if (assistantId) next.push({ email, assistantId });
-    setSaving(true);
-    setError(null);
+  async function save(scope: string, change: () => Promise<void>): Promise<boolean> {
+    if (mutation.current) return false;
+    mutation.current = true;
+    setPending(scope);
+    setError(scope);
     try {
-      await updateEmailInbox({ workspaceId, channelId: channel.id, senderRoutes: next });
-      await onChanged?.();
+      await change();
+      return true;
     } catch {
-      setError(em.saveError);
+      setError(scope, em.saveError);
+      return false;
     } finally {
-      setSaving(false);
+      mutation.current = false;
+      setPending(null);
     }
   }
 
-  async function removeContact(email: string): Promise<void> {
-    setSaving(true);
-    setError(null);
-    try {
-      await updateEmailInbox({
-        workspaceId,
-        channelId: channel.id,
-        allowlist: allowlist.filter((entry) => entry !== email),
-        senderRoutes: senderRoutes.filter((route) => route.email !== email),
-      });
+  function patchInbox(input: Omit<Parameters<typeof updateEmailInbox>[0], "workspaceId" | "channelId">) {
+    return async () => {
+      await updateEmailInbox({ ...input, workspaceId, channelId: channel.id });
       await onChanged?.();
-    } catch {
-      setError(em.saveError);
-    } finally {
-      setSaving(false);
-    }
+    };
   }
 
-  async function saveHandler(nextAssistantId: string): Promise<void> {
-    if (!nextAssistantId || nextAssistantId === selectedHandlerId) return;
-    const previous = selectedHandlerId;
-    setSelectedHandlerId(nextAssistantId);
-    setHandlerSaving(true);
-    setError(null);
-    try {
-      await updateEmailInbox({
-        workspaceId,
-        channelId: channel.id,
-        assistantId: nextAssistantId,
-      });
-      await onChanged?.();
-    } catch {
-      setSelectedHandlerId(previous);
-      setError(em.saveError);
-    } finally {
-      setHandlerSaving(false);
-    }
+  async function saveHandler(assistantId: string): Promise<void> {
+    if (!assistantId || assistantId === selectedHandlerId || !Object.hasOwn(assistantItems, assistantId)) return;
+    if (await save("handler", patchInbox({ assistantId }))) setSelectedHandlerId(assistantId);
   }
 
-  async function saveIngest(next: boolean): Promise<void> {
-    setIngestSaving(true);
-    setError(null);
-    try {
+  async function saveAccessMode(accessMode: EmailInbox["accessMode"]): Promise<void> {
+    if (accessMode === selectedAccessMode) return;
+    if (await save("access", patchInbox({ accessMode }))) setSelectedAccessMode(accessMode);
+  }
+
+  async function saveIngest(enabled: boolean): Promise<void> {
+    await save("ingest", async () => {
       const updated = await updateChannel(workspaceId, channel.id, {
-        enabledCapabilities: next
+        enabledCapabilities: enabled
           ? [...new Set([...channel.enabledCapabilities, "ingest" as const])]
           : channel.enabledCapabilities.filter((capability) => capability !== "ingest"),
       });
       onChannelUpdated?.(updated);
-    } catch {
-      setError(em.saveError);
-    } finally {
-      setIngestSaving(false);
-    }
+    });
   }
 
   async function addContact(): Promise<void> {
-    const entry = newContact.trim().toLowerCase();
-    if (!entry) return;
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(entry)) {
-      setError(em.invalidAddress);
+    const email = newContact.trim().toLowerCase();
+    if (!email) return;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setError("routing", em.invalidAddress);
       return;
     }
-    setNewContact("");
-    await saveAllowlist([...new Set([...allowlist, entry])]);
+    if (await save("routing", patchInbox({ allowlist: [...new Set([...allowlist, email])] }))) {
+      setNewContact("");
+    }
   }
 
-  return (
-    <div className="flex flex-col gap-3 rounded-lg border border-border px-4 py-3">
-      <div className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-        {em.title}
-      </div>
+  function errorText(scope: string) {
+    return errors[scope] && <p className="text-sm text-destructive" role="alert">{errors[scope]}</p>;
+  }
 
-      <div className="flex flex-wrap items-center gap-2">
-        <code className="text-sm bg-muted px-2 py-1 rounded font-mono break-all">
-          {address}
-        </code>
-        <button
-          type="button"
-          onClick={copyAddress}
-          className="text-xs font-medium rounded-md border border-border px-2 py-1 hover:bg-muted"
-        >
-          {copied ? em.copied : em.copyAddress}
-        </button>
-      </div>
-
-      <div className="flex flex-col gap-1.5 border-t border-border pt-3">
-        <span className="text-xs font-medium">{em.handledByLabel}</span>
-        <Select
-          value={Object.hasOwn(assistantItems, selectedHandlerId) ? selectedHandlerId : null}
-          items={assistantItems}
-          disabled={handlerSaving || assistants.length === 0}
-          onValueChange={(value) => {
-            if (value) void saveHandler(value);
-          }}
-        >
-          <SelectTrigger size="sm" className="w-fit min-w-48 text-[16px] md:text-sm">
-            <SelectValue placeholder={em.handledByPlaceholder} />
-          </SelectTrigger>
-          <SelectContent>
-            {assistants.map((assistant) => (
-              <SelectItem key={assistant.id} value={assistant.id}>
-                {assistant.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <p className="text-xs text-muted-foreground">{em.handledByHint}</p>
-      </div>
-
-      <div className="flex flex-col gap-1.5 border-t border-border pt-3">
-        <span className="text-xs font-medium">{em.accessModeLabel}</span>
+  const disabled = pending !== null;
+  const selectClass = "min-h-11 w-full min-w-0 text-[16px] sm:w-auto sm:min-w-48 md:min-h-9 md:text-sm";
+  const access = (
+    <div className="space-y-4">
+      <ChannelSettingRow label={em.accessModeLabel} help={
+        <div className="space-y-2">
+          <p>{selectedAccessMode === "allow_all" ? em.accessModeAnyoneHint : em.accessModeApprovedHint}</p>
+          <p className="font-medium">{em.guestSafetyLabel}</p>
+          <p>{em.guestSafetyHint}</p>
+        </div>
+      }>
         <Select
           value={selectedAccessMode}
-          items={{
-            allowlist: em.accessModeApprovedOnly,
-            allow_all: em.accessModeAnyone,
-          }}
-          disabled={accessSaving}
+          items={{ allowlist: em.accessModeApprovedOnly, allow_all: em.accessModeAnyone }}
+          disabled={disabled}
           onValueChange={(value) => {
-            if (value === "allowlist" || value === "allow_all") {
-              void saveAccessMode(value);
-            }
+            if (value === "allowlist" || value === "allow_all") void saveAccessMode(value);
           }}
         >
-          <SelectTrigger size="sm" className="w-fit min-w-56 text-[16px] md:text-sm">
+          <SelectTrigger aria-label={em.accessModeLabel} size="sm" className={selectClass}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -5073,29 +4835,10 @@ function EmailInboxSection({
             <SelectItem value="allow_all">{em.accessModeAnyone}</SelectItem>
           </SelectContent>
         </Select>
-        <p className="text-xs text-muted-foreground">
-          {selectedAccessMode === "allow_all"
-            ? em.accessModeAnyoneHint
-            : em.accessModeApprovedHint}
-        </p>
-      </div>
-
-      <label className="flex items-start gap-2 border-t border-border pt-3 text-sm">
-        <input
-          type="checkbox"
-          checked={channel.enabledCapabilities.includes("ingest")}
-          disabled={ingestSaving}
-          onChange={(event) => void saveIngest(event.target.checked)}
-          className="mt-0.5"
-        />
-        <span className="flex flex-col gap-0.5">
-          <span className="text-xs font-medium">{em.brainIngestLabel}</span>
-          <span className="text-xs text-muted-foreground">{em.brainIngestHint}</span>
-        </span>
-      </label>
-
-      <div className="flex flex-col gap-2 border-t border-border pt-3">
-        <div className="text-xs font-medium">{em.outboundActionsLabel}</div>
+      </ChannelSettingRow>
+      {errorText("access")}
+      <section className="space-y-2 border-t border-border pt-4">
+        <h3 className="text-sm font-semibold">{em.outboundActionsLabel}</h3>
         <WorkspaceConnectorToolList
           key={inbox?.connectorInstanceId}
           workspaceId={workspaceId}
@@ -5108,96 +4851,124 @@ function EmailInboxSection({
             currentPolicy: tool.defaultPolicy,
             defaultPolicy: tool.defaultPolicy,
           }))}
-          onPolicyError={() => setError(em.saveError)}
-          onPolicySaved={() => setError(null)}
+          onPolicyError={() => setError("outbound", em.saveError)}
+          onPolicySaved={() => setError("outbound")}
         />
-      </div>
+        {errorText("outbound")}
+      </section>
+    </div>
+  );
 
-      <div className="flex flex-col gap-1.5 border-t border-border pt-3">
-        <span className="text-xs font-medium">{em.senderRoutingLabel}</span>
-        <p className="text-xs text-muted-foreground">
-          {selectedAccessMode === "allow_all"
-            ? em.senderRoutingAnyoneHint
-            : em.senderRoutingApprovedHint}
-        </p>
-        {allowlist.length > 0 && (
-          <ul className="flex flex-col divide-y divide-border">
-            {allowlist.map((entry) => {
-              const route = senderRoutes.find((candidate) => candidate.email === entry);
-              return (
-                <li
-                  key={entry}
-                  className="flex flex-wrap items-center gap-2 py-1.5"
+  const senderRules = (
+    <section className="space-y-3">
+      <h3 className="text-sm font-semibold">{em.senderRoutingLabel}</h3>
+      <p className="text-sm text-muted-foreground">
+        {selectedAccessMode === "allow_all" ? em.senderRoutingAnyoneHint : em.senderRoutingApprovedHint}
+      </p>
+      {allowlist.length > 0 && (
+        <ul className="space-y-2">
+          {allowlist.map((email) => {
+            const route = senderRoutes.find((candidate) => candidate.email === email);
+            const visibleAssistant = route && Object.hasOwn(assistantItems, route.assistantId) ? route.assistantId : "__default__";
+            return (
+              <li key={email} className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg border border-border px-3 py-2">
+                <span className="min-w-0 flex-1 basis-full break-all text-sm font-medium sm:basis-auto">{email}</span>
+                <Select
+                  value={visibleAssistant}
+                  items={senderRoutingItems}
+                  disabled={disabled}
+                  onValueChange={(value) => {
+                    if (!value || value === visibleAssistant) return;
+                    const next = senderRoutes.filter((entry) => entry.email !== email);
+                    if (value !== "__default__") next.push({ email, assistantId: value });
+                    void save("routing", patchInbox({ senderRoutes: next }));
+                  }}
                 >
-                  <span className="min-w-52 flex-1 break-all font-mono text-xs">{entry}</span>
-                  <Select
-                    value={route && Object.hasOwn(assistantItems, route.assistantId) ? route.assistantId : "__default__"}
-                    items={senderRoutingItems}
-                    disabled={saving}
-                    onValueChange={(value) => {
-                      if (value) {
-                        void saveSenderRoute(
-                          entry,
-                          value === "__default__" ? null : value,
-                        );
-                      }
-                    }}
-                  >
-                    <SelectTrigger size="sm" className="w-fit min-w-48 text-[16px] md:text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__default__">{em.defaultHandlerOption}</SelectItem>
-                      {assistants.map((assistant) => (
-                        <SelectItem key={assistant.id} value={assistant.id}>
-                          {assistant.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <button
-                    type="button"
-                    aria-label={em.removeContact}
-                    disabled={saving}
-                    onClick={() => void removeContact(entry)}
-                    className="text-muted-foreground hover:text-foreground disabled:opacity-50"
-                  >
-                    ×
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="text"
-            value={newContact}
-            onChange={(e) => setNewContact(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") void addContact();
-            }}
-            placeholder={em.contactPlaceholder}
-            disabled={saving}
-            className="min-w-0 flex-1 text-[16px] md:text-sm rounded-md border border-border bg-background px-2 py-1.5 font-mono disabled:opacity-50"
-          />
-          <button
-            type="button"
-            onClick={() => void addContact()}
-            disabled={saving || newContact.trim().length === 0}
-            className="text-xs font-medium rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50"
-          >
-            {saving ? em.saving : em.addContact}
-          </button>
-        </div>
-      </div>
+                  <SelectTrigger aria-label={format(em.senderAssistantLabel, { email })} size="sm" className={cn(selectClass, "w-auto flex-1 sm:flex-none")}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__default__">{em.defaultHandlerOption}</SelectItem>
+                    {assistants.map((assistant) => (
+                      <SelectItem key={assistant.id} value={assistant.id}>{assistant.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <button
+                  type="button"
+                  aria-label={format(em.removeSenderLabel, { email })}
+                  disabled={disabled}
+                  onClick={() => void save("routing", patchInbox({
+                    allowlist: allowlist.filter((entry) => entry !== email),
+                    senderRoutes: senderRoutes.filter((entry) => entry.email !== email),
+                  }))}
+                  className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50 md:min-h-9 md:min-w-9"
+                >
+                  <X className="size-4" aria-hidden />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <form noValidate className="flex flex-wrap items-center gap-2" onSubmit={(event) => {
+        event.preventDefault();
+        void addContact();
+      }}>
+        <input
+          type="email"
+          aria-label={em.senderAddressLabel}
+          value={newContact}
+          onChange={(event) => setNewContact(event.target.value)}
+          placeholder={em.contactPlaceholder}
+          disabled={disabled}
+          className="min-h-11 min-w-0 flex-1 rounded-md border border-input bg-background px-3 text-[16px] disabled:opacity-50 md:min-h-9 md:text-sm"
+        />
+        <button type="submit" disabled={disabled || !newContact.trim()}
+          className="min-h-11 rounded-md border border-border px-3 text-sm font-medium hover:bg-muted disabled:opacity-50 md:min-h-9">
+          {pending === "routing" ? em.saving : em.addContact}
+        </button>
+      </form>
+      {errorText("routing")}
+    </section>
+  );
 
-      <div>
-        <div className="text-xs font-medium">{em.guestSafetyLabel}</div>
-        <p className="mt-0.5 text-xs text-muted-foreground">{em.guestSafetyHint}</p>
-      </div>
-
-      {error && <span className="text-xs text-destructive">{error}</span>}
+  return (
+    <div className="space-y-3">
+      <ChannelSettingRow label={em.addressLabel} hint={<span className="break-all">{address}</span>}>
+        <button type="button" onClick={() => void copyAddress()}
+          className="min-h-11 rounded-md border border-border px-3 text-sm font-medium hover:bg-muted md:min-h-9">
+          {copied ? em.copied : em.copyAddress}
+        </button>
+      </ChannelSettingRow>
+      {errorText("address")}
+      <ChannelSettingRow label={em.handledByLabel} hint={em.handledByHint}>
+        <Select
+          value={assistantName ? selectedHandlerId : null}
+          items={assistantItems}
+          disabled={disabled || !assistants.length}
+          onValueChange={(value) => {
+            if (value) void saveHandler(value);
+          }}
+        >
+          <SelectTrigger aria-label={em.handledByLabel} size="sm" className={selectClass}>
+            <SelectValue className="truncate" placeholder={em.handledByPlaceholder} />
+          </SelectTrigger>
+          <SelectContent>
+            {assistants.map((assistant) => (
+              <SelectItem key={assistant.id} value={assistant.id}>{assistant.name}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </ChannelSettingRow>
+      {errorText("handler")}
+      <ConfigToggle label={em.brainIngestLabel} hint={em.brainIngestHint}
+        checked={channel.enabledCapabilities.includes("ingest")} disabled={disabled}
+        onChange={(enabled) => void saveIngest(enabled)} />
+      {errorText("ingest")}
+      {assistantName && <ChannelMessagePreview kind="email" assistantName={assistantName} />}
+      {accessSlot === undefined ? access : accessSlot && createPortal(access, accessSlot)}
+      {routingSlot === undefined ? senderRules : routingSlot && createPortal(senderRules, routingSlot)}
     </div>
   );
 }

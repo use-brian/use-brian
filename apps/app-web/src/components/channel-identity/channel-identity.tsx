@@ -212,8 +212,8 @@ export function ChannelIdentityRow({
 
   return (
     <div className="space-y-3" data-channel-identity={descriptor.kind}>
-      <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0 flex-1 basis-36">
           {!hideLabel && <div className="text-sm font-medium">{label}</div>}
           <div className="text-xs text-muted-foreground">{status}</div>
           {hint && !code && <div className="text-[11px] text-muted-foreground mt-0.5">{hint}</div>}
@@ -426,8 +426,8 @@ export function WechatChannelIdentityRow({
 
   return (
     <div className="space-y-3" data-channel-identity="wechat" data-wechat-channel={channelId} data-state={state}>
-      <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0 flex-1 basis-36">
           {!hideLabel && <div className="text-sm font-medium truncate">{channelName ?? copy.labels.wechat}</div>}
           <div className="text-xs text-muted-foreground">{status}</div>
           {hint && !code && <div className="text-[11px] text-muted-foreground mt-0.5">{hint}</div>}
@@ -715,32 +715,34 @@ export function ChannelIdentityFooter({
   const showMatching = descriptor.emailStatusReported && data?.emailMatchingVisible === true;
 
   return (
-    <section className="border-t border-border pt-3 space-y-3" data-testid="channel-identity-footer">
+    <section className="space-y-4" data-testid="channel-identity-footer">
       <div>
         <h3 className="text-sm font-semibold">{copy.footerTitle}</h3>
-        <p className="text-[12px] text-muted-foreground">{copy.footerDesc}</p>
+        <p className="mt-1 text-sm text-muted-foreground">{copy.footerDesc}</p>
       </div>
-      {!data ? (
-        <RowSkeleton />
-      ) : descriptor.scope === "channel" ? (
-        <WechatChannelIdentityRow
-          workspaceId={workspaceId}
-          channelId={channel.id}
-          channelName={channel.displayName ?? null}
-          binding={data.wechatBindings.find((b) => b.channelId === channel.id) ?? null}
-          onChanged={reload}
-          hideLabel
-        />
-      ) : (
-        <ChannelIdentityRow
-          key={channel.id}
-          descriptor={descriptor}
-          {...rowInputs(data, descriptor)}
-          onChanged={reload}
-          hideLabel
-          telegramChannel={descriptor.kind === "telegram" ? { workspaceId, channelId: channel.id } : undefined}
-        />
-      )}
+      <div className="rounded-lg bg-muted/50 p-3 sm:p-4">
+        {!data ? (
+          <RowSkeleton />
+        ) : descriptor.scope === "channel" ? (
+          <WechatChannelIdentityRow
+            workspaceId={workspaceId}
+            channelId={channel.id}
+            channelName={channel.displayName ?? null}
+            binding={data.wechatBindings.find((b) => b.channelId === channel.id) ?? null}
+            onChanged={reload}
+            hideLabel
+          />
+        ) : (
+          <ChannelIdentityRow
+            key={channel.id}
+            descriptor={descriptor}
+            {...rowInputs(data, descriptor)}
+            onChanged={reload}
+            hideLabel
+            telegramChannel={descriptor.kind === "telegram" ? { workspaceId, channelId: channel.id } : undefined}
+          />
+        )}
+      </div>
       {descriptor.scope === "channel" && data?.wechatChannels.some((c) => c.channelId === channel.id) && (
         <WechatChannelAdminSummary
           workspaceId={workspaceId}

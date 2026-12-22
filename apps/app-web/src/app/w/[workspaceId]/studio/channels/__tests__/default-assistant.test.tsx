@@ -66,6 +66,17 @@ async function render(routes: ChannelAssistant[], directory = assistants, canMan
       </I18nProvider>,
     );
   });
+  const tab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+    .find((node) => node.textContent === tr.detail.routing);
+  if (!canManageRouting && !routes.some((r) => directory.some((a) => a.id === r.assistantId))) {
+    expect(tab).toBeUndefined();
+    return;
+  }
+  expect(tab).toBeDefined();
+  if (tab!.getAttribute("aria-selected") !== "true") {
+    await act(async () => tab!.click());
+  }
+  expect(tab!.getAttribute("aria-selected")).toBe("true");
 }
 
 function picker(label: string) {
@@ -73,6 +84,10 @@ function picker(label: string) {
 }
 async function choose(label: string, name: string) {
   const trigger = picker(label);
+  const disclosure = trigger.closest("details");
+  if (disclosure && !disclosure.open) {
+    await act(async () => disclosure.querySelector("summary")!.click());
+  }
   await act(async () => trigger.click());
   const popup = document.getElementById(trigger.getAttribute("aria-controls")!);
   const item = [...popup!.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => el.textContent === name)!;

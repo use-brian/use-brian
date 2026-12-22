@@ -83,9 +83,19 @@ afterEach(async () => {
   Reflect.deleteProperty(navigator, "clipboard");
 });
 
+async function openConnectionSettings() {
+  const disclosure = copyButton()?.closest("details");
+  expect(disclosure?.open).toBe(false);
+  const summary = disclosure?.querySelector("summary");
+  expect(summary?.textContent).toContain(en.studioPage.channels.detail.slackConnection);
+  await act(async () => summary?.click());
+  expect(disclosure?.open).toBe(true);
+}
+
 describe("[COMP:app-web/studio-channels] Slack event connection recovery", () => {
   it("keeps the exact channel URL available when reopening an existing channel", async () => {
     await renderDetail();
+    await openConnectionSettings();
 
     const expectedUrl = `${DISPLAY_API_URL}/webhook/slack/${channel.id}`;
     expect(host.textContent).toContain(en.studioPage.channels.add.slackWebhookTitle);
@@ -101,6 +111,7 @@ describe("[COMP:app-web/studio-channels] Slack event connection recovery", () =>
     expect(host.textContent).not.toContain(en.studioPage.channels.add.slackWebhookTitle);
 
     await renderDetail();
+    await openConnectionSettings();
     expect(host.querySelector("code")?.textContent).toBe(expectedUrl);
     expect(copyButton()).toBeDefined();
   });
@@ -108,6 +119,7 @@ describe("[COMP:app-web/studio-channels] Slack event connection recovery", () =>
   it("keeps the URL readable and offers manual copying if clipboard access fails", async () => {
     writeText.mockRejectedValueOnce(new Error("Clipboard unavailable"));
     await renderDetail();
+    await openConnectionSettings();
 
     await act(async () => copyButton()?.click());
 
