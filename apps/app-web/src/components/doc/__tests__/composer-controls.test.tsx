@@ -162,6 +162,20 @@ describe("[COMP:app-web/composer-controls] presentational controls", () => {
 });
 
 describe("[COMP:app-web/composer-controls] host presentation preserves model routing", () => {
+  it("labels personal plans separately and keeps a disconnected selection visible but disabled", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    try {
+      mount(<ComposerControls {...props({ customGroupLabel: dict.chat.modelSubscriptionGroup, customSelectedKey: "plan",
+        customOptions: [{ key: "plan", label: "Private plan", sublabel: "Disconnected", available: false }],
+      })} />);
+      const trigger = container!.querySelector<HTMLButtonElement>(`[aria-label="${dict.chat.modelLabel}"]`)!;
+      expect(trigger.textContent).toContain("Private plan");
+      await act(async () => trigger.click());
+      expect(document.body.textContent).toContain(dict.chat.modelSubscriptionGroup);
+      const option = [...document.querySelectorAll<HTMLElement>("[role=option]")].find(node => node.textContent?.includes("Disconnected"));
+      expect(option?.getAttribute("aria-disabled")).toBe("true");
+    } finally { vi.unstubAllGlobals(); }
+  });
   it.each([false, true])("keeps custom and metered selections distinct with phoneTargets=%s", async (phoneTargets) => {
     vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
     const onCustomSelect = vi.fn();

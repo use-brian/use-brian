@@ -37,7 +37,7 @@
  * [COMP:app-web/empty-page-landing]
  */
 
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   ArrowUpRight,
@@ -75,6 +75,7 @@ import {
   AttachmentChips,
   FileDropOverlay,
 } from "@/components/doc/attachment-chips";
+import { getUserInfo } from "@/lib/user";
 import { useFileAttachments } from "@/lib/use-file-attachments";
 import { useFileDrop } from "@/lib/use-file-drop";
 import {
@@ -117,7 +118,7 @@ type Props = {
    * flag and staged attachments (the model tier is shared by key). Fired by
    * the composer's send and by a starter-prompt tap.
    */
-  onSubmitPrompt: (text: string, opts: BuildOptions) => void;
+  onSubmitPrompt: (text: string, opts: BuildOptions) => boolean | void;
   /**
    * Skip the AI prompt entirely and open an empty editor to write the page
    * by hand. On a blank tab the shell mints a draft first; on an empty draft
@@ -217,13 +218,24 @@ export function EmptyPageLanding({
   // the read path (see `useFileAttachments`), so we upload here — before any
   // session exists — and hand the ready ids to the first Chat turn
   // (`onSubmitPrompt` → `handleLandingSubmit` → chat-handoff → `/api/chat`).
+  const viewerId = useRef(getUserInfo()?.id ?? null).current;
+  const uploadDestination = useMemo(() => ({}), [workspaceId, viewerId, draftAssistantId, model, researchMode]);
   const att = useFileAttachments(undefined, {
+    uploadOwner: { workspaceId, viewerId }, uploadDestination,
+    getUploadContext: () => {
+      if (!draftAssistantId) throw new Error(tAttach.uploadFailed);
+      return {
+        fields: { workspaceId, assistantId: draftAssistantId },
+        onSessionReady: () => {}, // The landing hands off file IDs, not its staging session.
+      };
+    },
     onRouteMedia:
       workspaceId && draftAssistantId
-        ? async (videos) => {
+        ? async (videos, current) => {
             for (const file of videos) {
+              if (!current()) break;
               const staged = await rec.stage(file);
-              if (staged) setPendingRecordings((current) => [...current, staged]);
+              if (staged && current()) setPendingRecordings((current) => [...current, staged]);
             }
           }
         : undefined,
@@ -244,22 +256,23 @@ export function EmptyPageLanding({
     // An attachment-only turn is valid once its upload is ready. The chat
     // route asks the user what outcome they want before semantic processing.
     if (!trimmed && !att.hasReady && pendingRecordings.length === 0) return;
-    if (!draftAssistantId || att.uploading || rec.busy) return;
-    onSubmitPrompt(trimmed, {
+    if (!draftAssistantId || att.uploading || rec.busy || !viewerId || getUserInfo()?.id !== viewerId) return;
+    const accepted = onSubmitPrompt(trimmed, {
       model,
       researchMode,
       fileIds: att.fileIds(),
       attachedRecordingIds: pendingRecordings.map((recording) => recording.recordingId),
       ...(draftAssistantId ? { assistantId: draftAssistantId } : {}),
     });
+    if (accepted === false) return;
     att.clear();
     setPendingRecordings([]);
+    return true;
   }
 
   function submitComposer() {
     if (!draftAssistantId || att.uploading || rec.busy) return;
-    submit(prompt);
-    setPrompt("");
+    if (submit(prompt)) setPrompt("");
   }
 
   return (

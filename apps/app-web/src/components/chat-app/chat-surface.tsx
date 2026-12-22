@@ -13,7 +13,6 @@ import { useChatHandoff } from "@/lib/use-chat-handoff";
 import { readChatDrafts, writeChatDrafts, type RecoverableChatDraft } from "@/lib/chat-draft-recovery";
 import { LiveInteractionJobs, LiveInteractionQuestionControls } from "@/components/chrome/live-interaction-jobs";
 import { canonicalInteractionAdditions } from "@/lib/live-interaction/canonical";
-import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Chat operator app — the full-page, ChatGPT-style chat surface at
  * `/w/<workspaceId>/chat`, the 6th operator app under Home.
@@ -87,6 +86,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useSyncExternalStore,
   useMemo,
   useRef,
   useState,
@@ -135,7 +135,7 @@ import { conversationRegistry, provisionalConversationKey } from "@/lib/chat/con
 import { conversationAttachmentTray, moveConversationAttachments } from "@/lib/chat/conversation-attachments";
 import type { ClassifiedTurnFrame } from "@/lib/chat/turn-frames";
 import { useConversation } from "@/lib/chat/use-conversation";
-import { currentOfflineWriteAuthority } from "@/lib/offline/application-write-authority";
+import { currentOfflineWriteAuthority, pinOfflineWriteSession } from "@/lib/offline/application-write-authority";
 import type { Dictionary } from "@/lib/i18n";
 import { QueuedInputs } from "@/components/ui/queued-inputs";
 import { ChatContextBar, useChatVisibleViewport } from "./chat-responsive-controls";
@@ -145,6 +145,8 @@ import { ClientDeliveryOversight } from "./client-delivery-oversight";
 import { AssistantAvatar } from "@/components/assistant-avatar";
 import { ComposerControls } from "@/components/doc/composer-controls";
 import { useChatModelTier } from "@/lib/chat-model";
+import { useCodingPlan } from "@/lib/use-coding-plan";
+import { QWEN_CODING_PLAN, ALIYUN_TOKEN_PLAN, isPersonalPlan, type PersonalPlanSelector } from "@use-brian/shared/model-registry";
 import {
   Popover,
   PopoverContent,
@@ -166,6 +168,7 @@ import {
   DockRecorderStrip,
 } from "@/components/chrome/dock-recorder";
 import {
+  currentVoiceDestination,
   registerDockRecorderChatTarget,
   useGlobalDockRecorder,
 } from "@/lib/recorder/dock-recorder-bridge";
@@ -184,7 +187,6 @@ import {
   collectToolResults,
   restoreAssistantActivity,
 } from "@/lib/activity-receipt";
-import { authFetch } from "@/lib/auth-fetch";
 import { beginChatSendFeedback } from "@/lib/chat-send-feedback";
 import { createChatStreamObserver } from "@/lib/chat-stream-observation";
 import { useT, useLocale, format } from "@/lib/i18n/client";
@@ -228,7 +230,7 @@ import {
   type WorkspaceSession,
   type UnreachableMention,
 } from "@/lib/api/sessions";
-import { getUserInfo } from "@/lib/user";
+import { getUserInfo, subscribeUserInfo } from "@/lib/user";
 import { markRoomSeen } from "@/lib/chat-seen";
 import {
   askAffordanceVisible,
@@ -237,6 +239,7 @@ import {
   isAddressedSend,
   chatSendDestination,
   midTurnPath,
+  PERSONAL_CHAT_POLICY,
   PENDING_POLICY,
   typingPresenceActive,
   type ChatSessionPolicy,
@@ -249,7 +252,7 @@ import {
   type ContextProject,
   type ContextTeam,
 } from "@/lib/api/context-scopes";
-import { personalChatHandoffPath } from "@/lib/chat-handoff";
+import { personalChatHandoffPath, type PendingChatHandoff } from "@/lib/chat-handoff";
 import { accelEnterLabel } from "@/lib/surface-shortcuts";
 import type { ExternalActionConfirmation as ExternalRequest } from "@/lib/api/pending-questions";
 import { APPROVALS_REFRESH_EVENT, requestApprovalsRefresh, type ApprovalsRefreshDetail } from "@/lib/approvals-events";
@@ -327,7 +330,6 @@ import {
 import { MessageAttachments } from "@/components/doc/message-attachment-card";
 import {
   useRecordingUpload,
-  type StagedRecording,
 } from "@/lib/recordings/use-recording-upload";
 import {
   ChatDocumentCard,
@@ -350,7 +352,6 @@ import {
   type ChatSurfaceMessage as SurfaceMessage,
 } from "@/components/chat-app/chat-transcript";
 
-const API_URL = publicRuntimeConfig().apiUrl ?? "http://localhost:4000";
 const REMARK_PLUGINS = [remarkGfm];
 // Links in a reply open in the side pane, never away from the chat (D9).
 const CHAT_MARKDOWN_COMPONENTS = { pre: ChatCodeBlock, a: ChatPaneLink };
@@ -529,6 +530,12 @@ export const pageNoticeCopy = (
 const EMPTY_CHAT_ASSISTANTS: WorkspaceAssistantSummary[] = [];
 
 export function ChatSurface({ workspaceId }: { workspaceId: string }) {
+  const meId = useSyncExternalStore(subscribeUserInfo, () => getUserInfo()?.id ?? null, () => null);
+  // Session refs, quotes, uncommitted selections and callbacks belong to one viewer.
+  return <ViewerChatSurface key={JSON.stringify([workspaceId, meId])} workspaceId={workspaceId} meId={meId} />;
+}
+
+function ViewerChatSurface({ workspaceId, meId }: { workspaceId: string; meId: string | null }) {
   const [historyRecoverySessionId, setHistoryRecoverySessionId] = useState<string | null>(null);
   const t = useT().chatApp;
   const searchCopy = useT().workspaceSearch;
@@ -538,6 +545,8 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
   // labels. Reused verbatim so the two surfaces never phrase one thing twice.
   const tChat = useT().chat;
   const tAttach = useT().attachments;
+  const fileLabel = useT().settings.connectors.gdrivePanel.mimeFile;
+  const recordingLabel = useT().recorder.captureName;
   const tRecordings = useT().recordings;
   const interactionT = useT().liveInteraction;
   const publishedAssistantLabel = useT().comments.assistantName;
@@ -624,18 +633,18 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
    *  rail refetch lands. */
   const sessionAssistantRef = useRef<Map<string, string | null>>(new Map());
   const sharedSessions: WorkspaceSession[] = cachedSharedSessions ?? EMPTY_SHARED;
-  const [input, setInput, draftStorageFailed] = useDurableDraft(workspaceId, `chat:${searchParams?.get("s") ?? "new"}`);
+  const [input, setInput, draftStorageFailed, adoptDraft] = useDurableDraft(workspaceId, `chat:${searchParams?.get("s") ?? "new"}`);
   const draftWarning = useT().comments.localDraftFailed;
   const [error, setError] = useState<string | null>(null);
   const [startingShared, setStartingShared] = useState(false);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
-  /** The viewer's own user id — filters this client's OWN turn out of the
-   *  room's bus mirror (it streams over this client's POST already). */
-  const meId = getUserInfo()?.id ?? null;
-  const [recoveryDrafts,setRecoveryDrafts] = useState<RecoverableChatDraft[]>([]);
-  useEffect(() => { setRecoveryDrafts(meId ? readChatDrafts(workspaceId,meId) : []); },[workspaceId,meId]);
+  const [recovery, setRecovery] = useState<{ workspaceId: string; viewer: string; drafts: RecoverableChatDraft[] } | null>(null);
+  const recoveryDrafts = recovery?.workspaceId === workspaceId && recovery.viewer === meId ? recovery.drafts : [];
+  useEffect(() => {
+    setRecovery(meId ? { workspaceId, viewer: meId, drafts: readChatDrafts(workspaceId, meId) } : null);
+  }, [workspaceId, meId]);
   const updateRecoveryDrafts = (drafts:RecoverableChatDraft[]) => {
-    setRecoveryDrafts(drafts);
+    if (meId) setRecovery({ workspaceId, viewer: meId, drafts });
     if(meId) writeChatDrafts(workspaceId,meId,drafts);
   };
   /** The composer's Ask affordance (D1/T3): arms address intent for the next
@@ -711,6 +720,15 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
   }, [activeSessionId, summaryWanted]);
   const paneSummary = useCurrentChatSummary(workspaceId, activeSummary?.id === activeSessionId ? activeSummary : null);
   const activeContextSession = paneSummary?.capabilities ? paneSummary : activeRow ?? paneSummary;
+  // Only a successful, owner-checked personal adoption can bridge the gap
+  // before session metadata and the roster arrive. Never infer from the URL.
+  const justCreated = useRef<{ id: string; workspaceId: string; viewer: string; assistant: WorkspaceAssistantSummary } | null>(null);
+  const adopted = justCreated.current?.id === activeSessionId && justCreated.current.workspaceId === workspaceId &&
+    justCreated.current.viewer === meId ? justCreated.current : null;
+  useLayoutEffect(() => {
+    if (activeSessionId !== justCreated.current?.id || workspaceId !== justCreated.current?.workspaceId ||
+        meId !== justCreated.current?.viewer) justCreated.current = null;
+  }, [activeSessionId, workspaceId, meId]);
   const rosterAudience = !activeSessionId && view === "workspace" ? "workspace" as const : undefined;
   const rosterContext = { contextGroupId: creationContext.teamId, contextProjectId: creationContext.projectId, audience: rosterAudience };
   const scoped = !activeSessionId && !!(rosterAudience || rosterContext.contextGroupId || rosterContext.contextProjectId);
@@ -745,7 +763,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
    */
   const panePolicy: ChatSessionPolicy = !activeSessionId
     ? FRESH_PANE_POLICY
-    : activeRow?.policy ?? paneSummary?.policy ?? PENDING_POLICY;
+    : activeRow?.policy ?? paneSummary?.policy ?? (adopted ? PERSONAL_CHAT_POLICY : PENDING_POLICY);
 
 
   const primaryAssistant = useMemo(
@@ -1142,6 +1160,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
       // A personal chat can address another voice for its next turns. A room
       // always takes its current shared default from the same read as the choices.
       const personalPick = !panePolicy.post && sessionAssistantRef.current.get(activeSessionId);
+      if (!mentionRoster && !sessionRoster.error && !panePolicy.post && adopted && personalPick === adopted.assistant.id) return adopted.assistant;
       const boundId = personalPick || mentionRoster?.assistantId;
       return assistants.find(a => a.id === boundId) ?? null;
     }
@@ -1149,7 +1168,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     if (!explicitId) return primaryAssistant;
     const eligibleId = resolveRequestedFreshAssistant(explicitId, assistants);
     return assistants.find(a => a.id === eligibleId) ?? null;
-  }, [checkingPick, rejectedPickFor, rosterIdentity, activeSessionId, panePolicy.post, mentionRoster, assistants, pickedAssistantId, requestedAssistantId, primaryAssistant]);
+  }, [checkingPick, rejectedPickFor, rosterIdentity, activeSessionId, panePolicy.post, mentionRoster, sessionRoster.error, adopted, assistants, pickedAssistantId, requestedAssistantId, primaryAssistant]);
   const lostAskTarget = askedAssistantId !== null && askedAssistantId !== activeAssistant?.id;
   // Read by the mid-turn queue at post time — the pane's assistant can change
   // between mounting the hook and sending.
@@ -1224,7 +1243,13 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
    * one? A personal chat hands it over and holds it until taken; a room saves
    * it as a post first and hands an addressed one over too (chat-parity §6).
    */
-  const canQueueMidTurn = midTurnRoute !== "none" && (chat.state.isStreaming || reattachedTurnLive);
+  // The controller is scoped to the viewer, workspace and conversation. It
+  // survives fresh-session adoption, unlike the URL. Never persist a personal
+  // selection to shared tier preferences or auto-drain it as a queued turn.
+  const [planOwner, setPlanOwner] = useState<{ controller: ConversationController; selector: PersonalPlanSelector } | null>(null);
+  const selectedPlan = controller && planOwner?.controller === controller ? planOwner.selector : null;
+  const planSelected = selectedPlan !== null;
+  const canQueueMidTurn = !planSelected && midTurnRoute !== "none" && (chat.state.isStreaming || reattachedTurnLive);
   /**
    * Live voice interaction belongs to a personal chat: an open one whose
    * policy says nobody else reads it, or a fresh pane that will create one
@@ -1234,6 +1259,24 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     ? panePolicy !== PENDING_POLICY && !panePolicy.post
     : view === "personal";
 
+  const planHere = voiceInteractionHere && (!activeSessionId || (!activeContextSession && !!adopted) ||
+    (activeContextSession?.appOrigin === APP_ORIGIN && activeContextSession.transport === "web"));
+  const { codingPlan, tokenPlan } = useT().chrome.settingsModal;
+  const planCopy = selectedPlan === ALIYUN_TOKEN_PLAN.selector ? tokenPlan : codingPlan;
+  const international = useCodingPlan(workspaceId, planHere ? meId : null);
+  const beijing = useCodingPlan(workspaceId, planHere ? meId : null, ALIYUN_TOKEN_PLAN.selector);
+  const planOptions = [
+    { key: QWEN_CODING_PLAN.selector, copy: codingPlan, status: international.data },
+    { key: ALIYUN_TOKEN_PLAN.selector, copy: tokenPlan, status: beijing.data },
+  ].flatMap(({ key, copy, status }) => {
+    const available = planHere && (!activeSessionId || !sessionRoster.error) && !!status?.enabled && status.connected;
+    return available || key === selectedPlan ? [{ key, label: copy.model, sublabel: available ? codingPlan.hint : copy.unavailable, available }] : [];
+  });
+  const planAvailable = planOptions.some(option => option.key === selectedPlan && option.available);
+  useEffect(() => {
+    if (planOwner && controller !== planOwner.controller) setPlanOwner(null);
+  }, [controller, planOwner]);
+
   // The full-page surface uses the SAME attachment lanes as the dock:
   // transient cache upload for ordinary files and storage-only recording
   // staging for video / recording-length audio. Processing follows only after
@@ -1242,17 +1285,29 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     workspaceId,
     activeAssistant?.id ?? "",
   );
-  const [pendingRecordings, setPendingRecordings] = useState<StagedRecording[]>([]);
   // Chips live in the conversation's tray beside the registry, so they survive
   // leaving /chat (chat-app.md -> "Conversation attachment trays"). A fresh
   // pane has one stable tray per view; an adopted session reads its own.
   const trayPartFor = (sessionId: string | null, forView: ChatView) =>
     sessionId ? { sessionId } : { provisional: provisionalConversationKey("page", `fresh:${forView}`) };
   const attachmentTray = conversationAttachmentTray(workspaceId, trayPartFor(activeSessionId ?? sessionIdRef.current, view));
+  // Registry checks for an occupied controller first, then the editor checks
+  // the draft before moving the live tray. No asynchronous gap between them.
+  const adoptComposer = useCallback((id: string) => {
+    if (!controller || controller !== controllerRef.current || sessionIdRef.current || !attachmentTray ||
+        attachmentTray.isDisposed() || conversationFor(null) !== controller) return false;
+    if (!meId || !activeAssistant || !adoptDraft(`chat:${id}`, () =>
+      moveConversationAttachments(workspaceId, trayPartFor(null, "personal"), { sessionId: id }))) return false;
+    justCreated.current = { id, workspaceId, viewer: meId, assistant: activeAssistant };
+    return true;
+  }, [controller, attachmentTray, conversationFor, adoptDraft, workspaceId, meId, activeAssistant]);
+  const uploadDestination = useMemo(() => ({}), [controller, view, activeAssistant?.id, selectedPlan, model,
+    researchMode, pickedContextGroupId, pickedContextProjectId, workspaceId, meId]);
   const att = useFileAttachments(
     () => sessionIdRef.current ?? undefined,
     {
       tray: attachmentTray,
+      uploadOwner: { workspaceId, viewerId: meId }, uploadDestination,
       getUploadContext: () => {
         if (sessionIdRef.current || view !== "personal") return undefined;
         if (!activeAssistant) throw new Error(t.errorGeneric);
@@ -1270,9 +1325,8 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
           },
           onSessionReady: (id: string) => {
             if (freshChannelIdRef.current !== channelId) return;
-            // Adopt before routing so hydration does NOT clear the draft/tray;
-            // the fresh pane's tray becomes the session's.
-            moveConversationAttachments(workspaceId, trayPartFor(null, "personal"), { sessionId: id });
+            if (sessionIdRef.current === id) return; // another upload already adopted this channel
+            if (!controller?.adoptIdleSession(id, presentationIdRef.current!, adoptComposer)) throw new Error(t.errorGeneric);
             sessionIdRef.current = id;
             hydratedRef.current = id;
             sessionAssistantRef.current.set(id, assistantId);
@@ -1282,15 +1336,29 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
         };
       },
       onRouteMedia: activeAssistant
-        ? async (files) => {
+        ? async (files, current) => {
+            const target = att.tray;
+            const generation = target.generation;
             for (const file of files) {
-              const staged = await recordingUpload.stage(file);
-              if (staged) setPendingRecordings((current) => [...current, staged]);
+              if (!current() || target.isDisposed() || target.generation !== generation) break;
+              await target.stageRecording(async () => {
+                const staged = await recordingUpload.stage(file);
+                // Detached conversations retain their own results. A changed
+                // selection on this same composer must not receive them.
+                return current() || controllerRef.current !== controller ? staged : null;
+              });
             }
           }
         : undefined,
     },
   );
+  const { rows: pendingRecordings, pending: stagingRecordings } = useSyncExternalStore(
+    att.tray.subscribe, att.tray.getRecordings, att.tray.getRecordings,
+  );
+  const setPendingRecordings = att.tray.setRecordings;
+  // The uploader can still be finishing another thread's recording. Its
+  // single-flight lock guards file selection, not this thread's text sends.
+  const recordingBusy = stagingRecordings > 0;
   // The tray is keyed by workspace and view, so a change shows that tray.
   useEffect(() => {
     freshChannelIdRef.current = null;
@@ -1496,6 +1564,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     setError(null);
     // The side pane is per chat (T6): switching chats shows that chat's pane.
     // A quote points at a row in the thread being left.
+    pendingReplyRef.current = null;
     setReplyTo(null);
     setSelectionQuote(null);
     setAskedAssistantId(null);
@@ -1776,6 +1845,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
   ]);
 
   const resetPane = useCallback(() => {
+    setPlanOwner(null);
     sessionEpochRef.current += 1;
     setStartingShared(false);
     hydratedRef.current = null;
@@ -1788,10 +1858,11 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     setFreshPaneKey(crypto.randomUUID());
     resetFreshChatPane(workspaceId);
     att.clear();
+    setPendingRecordings([]);
     resetEventLog();
     resetRemoteLog();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [att.clear, resetEventLog, resetRemoteLog, workspaceId]);
+  }, [att.clear, setPendingRecordings, setInput, resetEventLog, resetRemoteLog, workspaceId]);
 
   const startNewChat = useCallback(() => {
     resetPane();
@@ -2437,7 +2508,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
       (!trimmed && turnFileIds.length === 0 && turnRecordingIds.length === 0) ||
       stream.inFlight() ||
       (usesComposerTray && att.uploading) ||
-      (usesComposerTray && recordingUpload.busy) ||
+      (usesComposerTray && recordingBusy) ||
       pendingQuestion
     ) {
       return false;
@@ -2476,6 +2547,10 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
         : undefined;
     const defaultTarget = panePolicy.multiVoice && reply?.role === "assistant" && reply.assistantId ? repliedAssistant : interlocutor;
     const targets = mentioned.length > 0 ? mentioned : defaultTarget ? [defaultTarget] : [];
+    if (planSelected && (!planAvailable || turnResearchMode || targets.length !== 1)) {
+      setError(planCopy.unavailable);
+      return false;
+    }
     // Room posts are text-only. A file-bearing send must address the
     // assistant so the files reach `/api/chat` instead of being silently
     // discarded by the durable-post path.
@@ -2563,6 +2638,10 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
       : (freshChannelIdRef.current ??= crypto.randomUUID());
 
     const owner = conversationFor(owningSessionId);
+    if (planSelected && (owner !== planOwner?.controller || owner !== controllerRef.current)) {
+      setError(planCopy.unavailable);
+      return false;
+    }
     if (!owner) {
       setError(t.errorGeneric);
       return false;
@@ -2623,10 +2702,11 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
         ...(targetIds.length > 1 ? { responseGroup: targetIds } : {}),
         ...(override?.truncateFromMessageId ? { override: { truncateFromMessageId: override.truncateFromMessageId } } : {}),
         userMessage,
+        ...(selectedPlan && !directSessionId ? { adoptComposer: (id: string) =>
+          sending.epoch === sessionEpochRef.current && freshChannelIdRef.current === channelId && adoptComposer(id) } : {}),
         bodyExtras: {
           appOrigin: APP_ORIGIN,
-          // The picked tier rides every turn; the server clamps to plan.
-          model,
+          ...(selectedPlan ? { model: selectedPlan, sessionAudience: "personal" as const } : { model }),
           ...(turnResearchMode ? { mode: "research" as const } : {}),
           // The quote rides EVERY turn of a response group: the row is
           // persisted once, but each assistant needs the same referent. In a
@@ -2648,11 +2728,17 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
         },
         onAccepted: (userMessageId) => {
           if (userMessageId) sourceMessageId ??= userMessageId;
+          if (selectedPlan && (controllerRef.current !== owner || sending.epoch !== sessionEpochRef.current)) return;
           clearDraft((current) => (current.trim() === trimmed ? "" : current));
           setReplyTo((current) => (current === reply ? null : current));
           if (usesComposerTray) {
-            att.detach();
-            setPendingRecordings([]);
+            if (selectedPlan && attachmentTray) {
+              attachmentTray.update(chips => chips.filter(chip => !chip.fileId || !turnFileIds.includes(chip.fileId)));
+              setPendingRecordings(rows => rows.filter(row => !turnRecordingIds.includes(row.recordingId)));
+            } else {
+              att.detach();
+              setPendingRecordings([]);
+            }
           }
         },
         onUserMessageSaved: (id) => {
@@ -2664,6 +2750,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
           // room): the text and quote go back to the composer if acceptance
           // had already cleared them, and the recency promotion is undone.
           sending.rollbackRecency();
+          if (selectedPlan) return; // nothing was cleared before the persistence receipt
           clearDraft((current) => (current.trim() ? current : trimmed));
           setReplyTo((current) => current ?? reply);
         },
@@ -2680,7 +2767,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
       // A send is never a silent no-op: hand plain text to the running turn
       // the same way a mid-turn send does, otherwise say why nothing went.
       if (result === "busy") {
-        const taken = midTurnRoute === "client_queue" && usesComposerTray && turnFileIds.length === 0 &&
+        const taken = !planSelected && midTurnRoute === "client_queue" && usesComposerTray && turnFileIds.length === 0 &&
           turnRecordingIds.length === 0 && !!trimmed &&
           owner.queue(trimmed, override?.steer === true, { assistantId: targetIds[0] });
         if (taken) {
@@ -2699,6 +2786,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     if (settledSessionId && result !== "disconnected") {
       dispatchChatSessionActivity({ workspaceId, sessionId: settledSessionId, turnId: owner.getSnapshot().turnId, working: false });
     }
+    if ((selectedPlan || (!usesComposerTray && !trimmed && turnFileIds.length)) && !sending.inputSaved) return false;
     if (!ownsSend() && sessionIdRef.current !== settledSessionId) return false;
     owningSessionId = settledSessionId;
     if (result === "completed" && panePolicy.post && settledSessionId) markRoomSeen(workspaceId, settledSessionId);
@@ -2716,33 +2804,43 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     }
     return true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [historyRecoverySessionId, creationContext, input, lostDraftMention, lostAskTarget, activeAssistant, activeSessionId, activeContextSession?.contextProjectId, panePolicy, paneHumanCount, remoteActive, postToRoom, askArmed, model, researchMode, view, workspaceId, pickedContextGroupId, pickedContextProjectId, reloadShared, selectSession, startingShared, stream, t, att.attachments, att.uploading, att.fileIds, att.detach, pendingQuestion, pendingRecordings, recordingUpload.status, assistants, mentionTargets, mentions.reset, setReplyTo, conversationFor, supersedeHistoryRead, dismissErrorNotices, resetEventLog, loadTranscript]);
+  }, [historyRecoverySessionId, creationContext, input, lostDraftMention, lostAskTarget, activeAssistant, activeSessionId, activeContextSession?.contextProjectId, panePolicy, paneHumanCount, remoteActive, postToRoom, askArmed, model, planOwner, selectedPlan, planSelected, planAvailable, planCopy, adoptComposer, attachmentTray, setInput, researchMode, view, workspaceId, pickedContextGroupId, pickedContextProjectId, reloadShared, selectSession, startingShared, stream, t, att.attachments, att.uploading, att.fileIds, att.detach, pendingQuestion, pendingRecordings, recordingBusy, setPendingRecordings, assistants, mentionTargets, mentions.reset, setReplyTo, conversationFor, supersedeHistoryRead, dismissErrorNotices, resetEventLog, loadTranscript]);
 
   // While this full-page surface is mounted it IS the visible chat, so a
   // short capture's voice turn must land in the open thread here — never in
-  // the hidden dock chat (the skill-rail / Feed-panel recipe). The target is
-  // read at hand-off time only, so re-registering as `send` recomputes is
-  // harmless.
-  useEffect(
+  // the hidden dock chat (the skill-rail / Feed-panel recipe). Don't change
+  // the destination token on ordinary edits that merely recompute `send`.
+  const voiceDestination = useMemo(() => ({}), [uploadDestination, pendingReply?.id]);
+  useLayoutEffect(
     () =>
       registerDockRecorderChatTarget({
+        voiceDestination,
         sendVoiceClip: (fileId) => send({ text: "", fileIds: [fileId] }),
         getSessionId: () => sessionIdRef.current ?? undefined,
         ...(voiceInteractionHere ? { ensureInteractionSession: async () => {
           if (sessionIdRef.current) return sessionIdRef.current;
-          if (!activeAssistant) throw new Error(t.errorGeneric);
+          const authority = currentOfflineWriteAuthority(workspaceId);
+          const admitted = creationContext.snapshot();
+          if (!activeAssistant || !authority || authority.viewerId !== meId || !admitted) throw new Error(t.errorGeneric);
           const epoch = sessionEpochRef.current;
           const assistantId = activeAssistant.id;
           const channelId = freshChannelIdRef.current ??= crypto.randomUUID();
-          const response = await authFetch(`${API_URL}/api/sessions/personal`, {
+          const pinned = await pinOfflineWriteSession(authority);
+          const stillHere = () => currentVoiceDestination() === voiceDestination && sessionEpochRef.current === epoch &&
+            freshChannelIdRef.current === channelId && controller === controllerRef.current;
+          if (!stillHere() || !creationContext.isCurrent()) throw new Error("Chat changed");
+          const response = await pinned.request("/api/sessions/personal", {
             signal: AbortSignal.timeout(5_000),
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ workspaceId, assistantId, channelId, contextGroupId: pickedContextGroupId, contextProjectId: pickedContextProjectId }),
+            body: JSON.stringify({ workspaceId, assistantId, channelId, ...admitted }),
           });
           if (!response.ok) throw new Error(t.errorGeneric);
           const { session: created } = await response.json();
-          if (sessionEpochRef.current !== epoch) throw new Error("Chat changed");
-          if (sessionIdRef.current) return sessionIdRef.current;
+          pinned.assertCurrent();
+          if (!stillHere() || typeof created?.id !== "string" || !created.id) throw new Error("Chat changed");
+          if (sessionIdRef.current === created.id) return created.id;
+          if (!creationContext.isCurrent()) throw new Error("Chat changed");
+          if (!controller?.adoptIdleSession(created.id, presentationIdRef.current!, adoptComposer)) throw new Error("Chat changed");
           sessionIdRef.current = created.id;
           hydratedRef.current = created.id;
           sessionAssistantRef.current.set(created.id, assistantId);
@@ -2751,7 +2849,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
           return created.id as string;
         } } : {}),
       }),
-    [send, voiceInteractionHere, activeAssistant, workspaceId, pickedContextGroupId, pickedContextProjectId, selectSession, t.errorGeneric],
+    [send, voiceDestination, voiceInteractionHere, controller, adoptComposer, activeAssistant, workspaceId, creationContext, meId, selectSession, t.errorGeneric],
   );
 
   /** The Ask toggle and chord: only where a plain send would post (D2). */
@@ -2824,17 +2922,37 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
   );
 
   const captureComposerDraft = ():RecoverableChatDraft|null => {
-    if (!input.trim() && !att.hasReady && pendingRecordings.length===0) return null;
-    return {id:crypto.randomUUID(),text:input,sessionId:activeSessionId,assistantId:activeAssistant?.id??null,
+    const reply = pendingReplyRef.current;
+    if (!input.trim() && !att.hasReady && pendingRecordings.length===0 && !reply) return null;
+    return {id:crypto.randomUUID(),text:input,reply,sessionId:activeSessionId,assistantId:activeAssistant?.id??null,
       contextProjectId:pickedContextProjectId,contextGroupId:pickedContextGroupId,view,attachments:att.attachments.filter(chip=>chip.status==='done'),recordings:pendingRecordings,researchMode};
   };
+  const draftHandoff = useRef<PendingChatHandoff | null>(null);
+  const handoffMedia = (handoff: PendingChatHandoff) => ({
+    attachments: (handoff.fileIds ?? []).map((fileId, i) => ({ localId: crypto.randomUUID(), fileId,
+      fileName: `${fileLabel} ${i + 1}`, mimeType: "application/octet-stream", sizeBytes: 0, status: "done" as const })),
+    recordings: (handoff.attachedRecordingIds ?? []).map((recordingId, i) => ({ recordingId,
+      title: `${recordingLabel} ${i + 1}`, durationSeconds: 0, surchargeCredits: 0 })),
+  });
+  const stageHandoff = (handoff: PendingChatHandoff) => {
+    const media = handoffMedia(handoff);
+    if (input.trim() || pendingReplyRef.current || att.tray.occupied() || recordingBusy) {
+      updateRecoveryDrafts([...recoveryDrafts, { id: handoff.requestId ?? crypto.randomUUID(), text: handoff.text, sessionId: null,
+        assistantId: handoff.assistantId, contextProjectId: handoff.contextProjectId, view: "personal", ...media, researchMode: !!handoff.researchMode }]);
+    } else {
+      setInput(handoff.text);
+      att.restore(media.attachments);
+      setPendingRecordings(media.recordings);
+    }
+  };
   useChatHandoff({
-    workspaceId,assistantsLoaded,blocked:att.uploading||recordingUpload.busy,
+    workspaceId,assistantsLoaded,blocked:att.uploading||recordingBusy,
     activeSessionId,activeAssistantId:activeAssistant?.id??null,view,
     prepare(handoff) {
+      draftHandoff.current = planSelected || handoff.draftOnly ? handoff : null;
       const draft=captureComposerDraft();if(draft)updateRecoveryDrafts([...recoveryDrafts,draft]);
       handoffAssistantRef.current=handoff.assistantId;
-      resetPane();setPendingRecordings([]);setReplyTo(null);pendingReplyRef.current=null;setSelectionQuote(null);
+      resetPane();setReplyTo(null);pendingReplyRef.current=null;setSelectionQuote(null);
       setPickedContextGroupId(null);setPickedContextProjectId(handoff.contextProjectId??null);setResearchMode(handoff.researchMode??false);setAskedAssistantId(null);
       setPickedAssistantId(handoff.assistantId);
       router.replace(personalChatHandoffPath(workspaceId,handoff.assistantId,handoff.requestId),{scroll:false});
@@ -2844,33 +2962,63 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     },
     async send(handoff) {
       handoffAssistantRef.current=null;
-      if(handoff.draftOnly){setInput(handoff.text);return true;}
+      if (draftHandoff.current === handoff || planSelected) { stageHandoff(handoff); return true; }
       return send({text:handoff.text,fileIds:handoff.fileIds??[],attachedRecordingIds:handoff.attachedRecordingIds??[],researchMode:handoff.researchMode??false});
     },
     preserveUnsent(handoff) {
       if(!meId)return;
       const drafts=readChatDrafts(workspaceId,meId),id=handoff.requestId??crypto.randomUUID();
       if(!drafts.some(draft=>draft.id===id))writeChatDrafts(workspaceId,meId,[...drafts,{id,text:handoff.text,sessionId:null,
-        assistantId:handoff.assistantId,contextProjectId:handoff.contextProjectId,view:'personal',attachments:[],recordings:[],researchMode:!!handoff.researchMode}]);
+        assistantId:handoff.assistantId,contextProjectId:handoff.contextProjectId,view:'personal',...handoffMedia(handoff),researchMode:!!handoff.researchMode}]);
     },
     prefill(handoff) {
-      if (input.trim()) {
-        updateRecoveryDrafts([...recoveryDrafts,{id:handoff.requestId??crypto.randomUUID(),text:handoff.text,sessionId:null,
-          assistantId:handoff.assistantId,contextProjectId:handoff.contextProjectId,view:'personal',attachments:[],recordings:[],researchMode:!!handoff.researchMode}]);
-      } else setInput(handoff.text);
+      stageHandoff(handoff);
       setError(searchCopy.assistantUnavailable);
     },
   });
-  const restoreComposerDraft = (draft:RecoverableChatDraft) => {
-    if(att.uploading||recordingUpload.busy)return;
-    const current=captureComposerDraft();
-    updateRecoveryDrafts([...recoveryDrafts.filter(row=>row.id!==draft.id),...(current?[current]:[])]);
-    handoffAssistantRef.current=draft.assistantId;
-    resetPane();setPendingRecordings(draft.recordings);att.restore(draft.attachments,conversationAttachmentTray(workspaceId,trayPartFor(draft.sessionId,draft.view)));setInput(draft.text);
-    setResearchMode(draft.researchMode);setReplyTo(null);pendingReplyRef.current=null;setSelectionQuote(null);
-    setPickedAssistantId(draft.assistantId);selectSession(draft.sessionId,draft.view);
-    if(!draft.sessionId){setPickedContextProjectId(draft.contextProjectId??null);setPickedContextGroupId(draft.contextGroupId??null);}
+  // Navigate first. A setter captured in the outgoing render belongs to that
+  // editor, not the destination. Keep the recovery copy until the swap succeeds.
+  const [restoreRequest, requestRestore] = useState<{
+    id: string; workspaceId: string; viewer: string; from: string | null; fromView: ChatView;
+  } | null>(null);
+  const restoreComposerDraft = (draft: RecoverableChatDraft) => {
+    if (!meId || att.uploading || recordingBusy) return;
+    requestRestore({ id: draft.id, workspaceId, viewer: meId, from: activeSessionId, fromView: view });
+    selectSession(draft.sessionId, draft.view);
   };
+  useLayoutEffect(() => {
+    if (!restoreRequest) return;
+    const draft = recoveryDrafts.find(row => row.id === restoreRequest.id);
+    if (!draft || restoreRequest.workspaceId !== workspaceId || restoreRequest.viewer !== meId) {
+      requestRestore(null);
+      return;
+    }
+    if (draft.sessionId !== activeSessionId || draft.view !== view) {
+      if (restoreRequest.from !== activeSessionId || restoreRequest.fromView !== view) requestRestore(null);
+      return;
+    }
+    // On the first render back to New chat the outgoing session ref can
+    // still point to its tray. The selection layout effect schedules a fresh render.
+    if (attachmentTray !== conversationAttachmentTray(workspaceId, trayPartFor(activeSessionId, view))) return;
+    requestRestore(null);
+    if (!attachmentTray || attachmentTray.isDisposed() || att.uploading || recordingBusy || stream.inFlight() ||
+        currentOfflineWriteAuthority(workspaceId)?.viewerId !== meId) return;
+    const current = captureComposerDraft();
+    updateRecoveryDrafts([...recoveryDrafts.filter(row => row.id !== draft.id), ...(current ? [current] : [])]);
+    att.clear();
+    att.restore(draft.attachments);
+    setPendingRecordings(draft.recordings);
+    setInput(draft.text);
+    setResearchMode(draft.researchMode);
+    setReplyTo(draft.reply ?? null);
+    pendingReplyRef.current = draft.reply ?? null;
+    setSelectionQuote(null);
+    setPickedAssistantId(draft.assistantId);
+    if (!draft.sessionId) {
+      setPickedContextProjectId(draft.contextProjectId ?? null);
+      setPickedContextGroupId(draft.contextGroupId ?? null);
+    }
+  });
 
   const retryFailedSend = async () => {
     const sessionId = sessionIdRef.current;
@@ -3589,7 +3737,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
       />
       {recoveryDrafts.length>0 && <details className="border-b p-2 text-sm">
         <summary className="min-h-8 max-md:min-h-11 cursor-pointer py-3">{searchCopy.savedDrafts}</summary>
-        {recoveryDrafts.map(draft=><button key={draft.id} type="button" disabled={att.uploading||recordingUpload.busy}
+        {recoveryDrafts.map(draft=><button key={draft.id} type="button" disabled={att.uploading||recordingBusy}
           onClick={()=>restoreComposerDraft(draft)} className="flex min-h-8 max-md:min-h-11 w-full items-center gap-2 rounded px-2 text-left hover:bg-muted">
           <span className="shrink-0">{searchCopy.restoreDraft}</span><span className="truncate">{draft.text||searchCopy.attachmentDraft}</span>
         </button>)}
@@ -3657,7 +3805,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
           (canQueueMidTurn && (att.hasReady || pendingRecordings.length > 0)) ||
           !composerDestination ||
           att.uploading ||
-          recordingUpload.busy
+          recordingBusy
         }
         allowEmptySend={att.hasReady || pendingRecordings.length > 0}
         onPaste={(event) => {
@@ -3792,6 +3940,13 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
               model={model}
               pickerLabel={tChat.effortLabel}
               onModelChange={setModel}
+              customGroupLabel={tChat.modelSubscriptionGroup}
+              customOptions={planOptions}
+              customSelectedKey={selectedPlan}
+              onCustomSelect={(key) => {
+                if (key && editingMessageId) return;
+                setPlanOwner(controller && isPersonalPlan(key) ? { controller, selector: key } : null);
+              }}
               plan={workspacePlan}
               researchMode={researchMode}
               onResearchModeChange={setResearchMode}
@@ -4205,10 +4360,10 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
                         m.id,
                         m.text,
                         true,
-                        m.userAttachments?.length
+                        planSelected || m.userAttachments?.length
                           ? undefined
                           : () => retryUserMessage(m.id),
-                        canEditUserMessage({
+                        !planSelected && canEditUserMessage({
                           messages: chat.state.messages as SurfaceMessage[],
                           index: messageIndex,
                           viewerUserId: meId,
@@ -4306,7 +4461,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
                           m.id,
                           m.text,
                           false,
-                          (chat.state.messages as SurfaceMessage[])[messageIndex - 1]
+                          planSelected || (chat.state.messages as SurfaceMessage[])[messageIndex - 1]
                             ?.userAttachments?.length
                             ? undefined
                             : () => retryAssistantMessage(m.id),
@@ -4559,7 +4714,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
                 {shownError}
               </div>
             )}
-            {convo?.failedSendAvailable && activeSessionId && historyRecoverySessionId !== activeSessionId && (
+            {!planSelected && convo?.failedSendAvailable && activeSessionId && historyRecoverySessionId !== activeSessionId && (
               <button
                 type="button"
                 onClick={() => void retryFailedSend()}
