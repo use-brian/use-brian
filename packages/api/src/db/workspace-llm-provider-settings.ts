@@ -13,7 +13,6 @@
  */
 
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
-import { isSubscriptionKey } from '../qwen-plan-credentials.js'
 import { query, queryWithRLS } from './client.js'
 
 const IV_LENGTH = 12
@@ -137,7 +136,6 @@ export function createDbWorkspaceLlmProviderSettingsStore(
 
     async set(params) {
       const provider = params.provider ?? 'gemini'
-      if (isSubscriptionKey(params.apiKey)) throw new Error('Expected a Gemini key')
       const encrypted = encryptApiKey(params.apiKey, encryptionKey)
       const result = await queryWithRLS<WorkspaceLlmProviderSettingRow>(
         params.actingUserId,
@@ -192,9 +190,7 @@ export function createDbWorkspaceLlmProviderSettingsStore(
         [params.workspaceId, provider],
       )
       const row = result.rows[0]
-      const key = row ? decryptApiKey(row.api_key_encrypted, encryptionKey) : null
-      if (isSubscriptionKey(key)) throw new Error('Expected a Gemini key')
-      return key
+      return row ? decryptApiKey(row.api_key_encrypted, encryptionKey) : null
     },
   }
 }
