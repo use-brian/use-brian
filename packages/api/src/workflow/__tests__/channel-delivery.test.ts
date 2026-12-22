@@ -259,6 +259,7 @@ describe('[COMP:workflow/channel-delivery] thread-reply pass-through', () => {
       channelId: '42',
       threadRef: '778899',
     })
+    expect(findOrCreateSession).toHaveBeenCalledWith(expect.objectContaining({ channelId: '42', providerGroup: false }))
     expect(sendMessage).toHaveBeenCalledWith(
       '42',
       expect.objectContaining({ text: 'per-person update' }),
@@ -280,6 +281,8 @@ describe('[COMP:workflow/channel-delivery] thread-reply pass-through', () => {
       channelId: 'oc_chat',
       threadRef: 'om_root',
     })
+    // An opaque chat ID alone cannot prove a DM.
+    expect(findOrCreateSession).toHaveBeenCalledWith(expect.objectContaining({ channelId: 'oc_chat', providerGroup: true }))
     expect(createFeishuAdapter).toHaveBeenCalledWith(expect.objectContaining({
       botOpenId: 'ou_bot',
       config: { replyInThread: true },

@@ -154,7 +154,8 @@ async function deliverySession(params: DeliveryAudienceInput): Promise<Pick<Sess
     userId: params.userId,
     channelType: params.channelType,
     channelId: params.channelId,
-    providerGroup: (params.recipientType ?? externalAudienceType(params.channelType, params.channelId)) === 'group',
+    // An opaque destination is not evidence of a private conversation.
+    providerGroup: externalAudienceType(params) !== 'individual',
   })
 }
 

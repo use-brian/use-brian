@@ -213,7 +213,9 @@ function envelopeDenied(detail?: DeliveryAudienceDenialDetail, diagnostic?: Deli
   return denial(detail, diagnostic)
 }
 
-export function externalAudienceType(channelType: string, channelId: string): 'individual' | 'group' | null {
+/** Stored workflows may lack a provider event. Infer only known address formats. */
+export function externalAudienceType({ channelType, channelId, recipientType }: DeliveryAudienceInput): 'individual' | 'group' | null {
+  if (recipientType) return recipientType
   const bare = parseTopicChannelId(channelId).chatId
   if (channelType === 'telegram') return bare.startsWith('-') ? 'group' : 'individual'
   if (channelType === 'slack') return bare.startsWith('D') ? 'individual' : /^[CG]/.test(bare) ? 'group' : null
@@ -372,7 +374,7 @@ async function resolveEnvelope(
       : envelopeDenied(undefined, member.diagnostic)
   }
 
-  const inferredType = input.recipientType ?? externalAudienceType(input.channelType, input.channelId)
+  const inferredType = externalAudienceType(input)
   const loadBindings = async () => {
     const integration = await integrationForTarget(input, deps.integrationStore)
     const addressedGroup = inferredType==='group' && input.sessionChannelId
@@ -389,7 +391,7 @@ async function resolveEnvelope(
   // creates its record. A new row cannot replace the approved recipient.
   const workflowBindings = deps.verifyStoredWorkflowRecipient && inferredType === 'individual' ? await loadBindings() : undefined
   if (workflowBindings?.length) return resolveApprovedBindings(input, deps, workflowBindings)
-  if (inferredType === 'individual' && input.recipientType !== 'group') {
+  if (inferredType === 'individual') {
     const personalSession = await deps.findChannelSession({
       assistantId: input.assistantId,
       userId: input.userId,
@@ -434,7 +436,7 @@ export async function resolveGroupAudienceSystem(
 }
 
 async function resolveApprovedBindings(input: DeliveryAudienceInput, deps: ReturnType<typeof resolvedDependencies>, bindings: DeliveryAudienceBinding[]): Promise<DeliveryAudienceEnvelopeDecision> {
-  const inferredType = input.recipientType ?? externalAudienceType(input.channelType, input.channelId)
+  const inferredType = externalAudienceType(input)
   if (bindings.length === 0) {
     return {
       allowed: true,
