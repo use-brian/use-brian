@@ -77,6 +77,33 @@ export function browserDocExtensions(opts?: {
             addNodeView: () =>
               ReactNodeViewRenderer(EmbedView, { stopEvent: () => true }),
           });
+        case "taskItem":
+          // Tiptap applies DocAttrs on mount, but its update only syncs the
+          // checkbox. Keep the same row (and pinned grip) across color edits.
+          return ext.extend({
+            addNodeView() {
+              const render = this.parent!();
+              return (props) => {
+                const view = render(props);
+                return {
+                  ...view,
+                  update(node, decorations, innerDecorations) {
+                    if (!view.update?.(node, decorations, innerDecorations)) return false;
+                    const { dataset } = view.dom;
+                    for (const [key, value] of Object.entries({
+                      color: node.attrs.color,
+                      bg: node.attrs.bgColor,
+                      blockId: node.attrs.blockId,
+                    })) {
+                      if (!value) delete dataset[key];
+                      else if (dataset[key] !== value) dataset[key] = value;
+                    }
+                    return true;
+                  },
+                };
+              };
+            },
+          });
         case "callout":
           return ext.extend({ addNodeView: () => ReactNodeViewRenderer(CalloutView) });
         case "table":

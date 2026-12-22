@@ -47,6 +47,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Editor } from "@tiptap/core";
+import { useEditorState } from "@tiptap/react";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import {
   Ban,
@@ -260,12 +261,14 @@ export function BlockActionMenu({
     [],
   );
 
-  if (typeof document === "undefined") return null;
-  // Render-time snapshot, for display only (the active swatch, which rows show).
-  // Actions re-read getTarget() so they act on the freshest remapped position.
-  const target = getTarget();
-  if (!target) return null;
-  const node = target.node;
+  // The pinned target lives in a ref. Follow its immutable node across
+  // transactions so swatches and Reset update while the menu stays open.
+  const node = useEditorState({
+    editor,
+    selector: () => getTarget()?.node ?? null,
+    equalityFn: Object.is,
+  });
+  if (typeof document === "undefined" || !node) return null;
   const currentKind = turnIntoKindForNode(node); // for the turn-into checkmark (CHROME-4)
   const isTextblock = node.isTextblock;
   const caretBlock = canHoldCaret(node); // non-atom: colourable + caret-hostable
