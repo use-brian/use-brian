@@ -94,8 +94,9 @@ describe("[COMP:app-web/chat-session-policy] the Chat surface reads policy, neve
     expect(surface).not.toMatch(/\bpaneIsRoom\b|\bisRoomView\b|\bisSharedOpen\b|\bactiveShared\b/);
   });
 
-  it("derives the pane's policy from the row, the session read, or the fresh-pane default", () => {
-    expect(surface).toContain("activeRow?.policy ?? paneSummary?.policy ?? PENDING_POLICY");
+  it("prefers server policy and waits for unknown sessions unless this viewer just adopted the session", () => {
+    expect(surface).toContain("activeRow?.policy ?? paneSummary?.policy ?? (adopted ? PERSONAL_CHAT_POLICY : PENDING_POLICY)");
+    expect(surface).toMatch(/const adopted = justCreated\.current\?\.id === activeSessionId && justCreated\.current\.workspaceId === workspaceId &&\s*justCreated\.current\.viewer === meId/);
     expect(surface).toContain("enabled: panePolicy.multiVoice");
     expect(surface).toContain("panePolicy.pins && activeSessionId ? (");
     expect(surface).toContain("askAffordanceVisible(panePolicy, paneHumanCount)");

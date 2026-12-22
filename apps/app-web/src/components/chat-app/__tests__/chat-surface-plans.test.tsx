@@ -145,6 +145,14 @@ describe("private plan dispatch", () => {
     expect(location.search).toBe(""); expect(editor().value).toBe("Private draft");
     ports.connected = false; await render(); await send(); expect(net.chats).toHaveLength(0);
   });
+  it("does not infer a private session from a personal URL and a ready assistant roster", async () => {
+    ports.rosterReady = true;
+    history.replaceState(null, "", "/w/workspace/chat?s=unknown&v=personal");
+    await render();
+    expect(host.querySelector("[data-plan]")).toBeNull();
+    expect(currentVoiceSessionCreator()).toBeUndefined();
+    expect(net.chats).toHaveLength(0);
+  });
   it("does not use the adopted assistant when the session roster is denied", async () => {
     select("qwen-coding-plan");
     await act(async () => { await currentVoiceSessionCreator()!(); });
