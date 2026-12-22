@@ -35,6 +35,7 @@ import {
 } from "@use-brian/chat-ui";
 import { z } from "zod";
 import { feedChatTargetSchema } from "@use-brian/shared";
+import { isPersonalPlan } from "@use-brian/shared/model-registry";
 import { createVisibilityGate } from "@/lib/workspace-events";
 import type { DocSessionMessage } from "@/lib/api/sessions";
 import type { ExternalActionConfirmation } from "@/lib/api/pending-questions";
@@ -260,7 +261,9 @@ export type ConversationSendInput = {
    * from its saved user message id.
    */
   responseGroup?: string[];
-  /** The server accepted the turn (`session` or `user_message_saved`): clear the composer. */
+  /** Move the originating page's draft/tray only after checking registry ownership. */
+  adoptComposer?: (sessionId: string) => boolean;
+  /** The server accepted the turn (`user_message_saved` for a subscription). */
   onAccepted?: (userMessageId: string | null) => void;
   /** The persisted id of this send's user row. */
   onUserMessageSaved?: (userMessageId: string) => void;
@@ -280,7 +283,7 @@ export type ConversationControllerOptions = {
   scheduler?: Partial<ConversationScheduler>;
   reconnect?: Partial<ReconnectPolicy>;
   /** Registry re-key hook for a provisional entry adopting its session. */
-  onSessionAdopted?: (sessionId: string) => void;
+  onSessionAdopted?: (sessionId: string, moveComposer?: () => boolean) => boolean;
   /** Any published change (the registry's eviction check). */
   onChange?: () => void;
 };
@@ -351,6 +354,7 @@ function confirmationFrom(payload: Record<string, unknown>, sessionId: string): 
 }
 
 type DirectRun = {
+  codingPlan: boolean;
   identity: ChatControllerIdentity;
   abort: AbortController;
   sessionId: string | null;
@@ -373,6 +377,7 @@ type DirectRun = {
   stoppedByName?: string | null;
   askedQuestion: boolean;
   continuation: boolean;
+  adoptComposer?: ConversationSendInput["adoptComposer"];
   userMessageId: string | null;
   onAccepted?: (userMessageId: string | null) => void;
   onRejected?: () => void;
@@ -683,6 +688,11 @@ export function createConversationController(options: ConversationControllerOpti
     dispatch({ type: "message/append", message: { id: messageId, role: "user", text: entry.text, timestamp: new Date(scheduler.now()) } });
   };
 
+  const reserveSession = (id: string, adopt?: ConversationSendInput["adoptComposer"]) => {
+    const move = adopt ? () => adopt(id) : undefined;
+    return options.onSessionAdopted ? options.onSessionAdopted(id, move) : move?.() ?? true;
+  };
+
   const handleDirectFrame = (run: DirectRun, frame: ClassifiedTurnFrame) => {
     if (!owns(run)) {
       // A taken input is durable even when this stream no longer owns the view.
@@ -691,8 +701,18 @@ export function createConversationController(options: ConversationControllerOpti
     }
     if (frame.class === "ignorable") return;
     if (flushesPaint(frame)) flushPaint();
-    observeFrame(run.originator, frame);
     const { payload, event } = frame;
+    // Reserve the key before a page can navigate to another entry. Never join
+    // an already-open conversation on a subscription's first frame.
+    if (run.codingPlan && event === "session" && !run.sessionId) {
+      const id = str(payload.sessionId);
+      if (!id || !reserveSession(id, run.adoptComposer)) {
+        rejectBeforeAcceptance(run, "stream_failed");
+        run.abort.abort();
+        return;
+      }
+    }
+    observeFrame(run.originator, frame);
     if (event === "session" && coordinator.bindTurn(run.identity, payload.turnId)) {
       // Bound: a pending Stop waiter now has its exact owner.
     }
@@ -705,9 +725,10 @@ export function createConversationController(options: ConversationControllerOpti
           run.sessionId = id;
           sessionId = id;
           dispatch({ type: "session/set", sessionId: id });
-          options.onSessionAdopted?.(id);
+          if (!run.codingPlan) options.onSessionAdopted?.(id);
         }
-        if (run.sessionId) accept(run);
+        // A subscription can still be refused before the message is stored.
+        if (run.sessionId && !run.codingPlan) accept(run);
         break;
       }
       case "user_message_saved": {
@@ -791,7 +812,7 @@ export function createConversationController(options: ConversationControllerOpti
             kind: "question", approvalId: payload.approvalId, source: "live", status: "pending",
             payload: { approvalId: payload.approvalId, question: str(payload.question) ?? "", expiresAt: str(payload.expiresAt) ?? null, sessionId: run.sessionId } satisfies ConversationQuestion,
           });
-          break;
+          if (!run.codingPlan || run.accepted) break;
         }
         const message = str(payload.message) ?? str(payload.error);
         const notice: Extract<ConversationNotice, { code: "error" }> = {
@@ -809,7 +830,7 @@ export function createConversationController(options: ConversationControllerOpti
         }
         // Before acceptance and before any user row is saved, an error rejects
         // the send (the text returns to the composer) instead of failing a turn.
-        if (payload.code === "turn_in_flight" || (!run.accepted && run.userMessageId === null && !run.continuation)) {
+        if ((payload.code === "turn_in_flight" && !run.codingPlan) || (!run.accepted && run.userMessageId === null && !run.continuation)) {
           run.refused = { code: notice.errorCode, ...(message ? { message } : {}), notice };
         }
         run.failed = true;
@@ -842,6 +863,10 @@ export function createConversationController(options: ConversationControllerOpti
     run.closed = true;
     run.stopped = true;
     run.result = "stopped";
+    if (run.codingPlan && !run.accepted) {
+      dispatch({ type: "message/remove", messageId: run.localUserId });
+      try { run.onRejected?.(); } catch { /* presentation callback */ }
+    }
     const message = buildTurnTranscriptMessage(activity, { ...run.profile, assistantId: run.assistantId }, scheduler.now());
     dispatch(message ? { type: "stream/finalize", finalMessage: message } : { type: "stream/abort" });
     activity = turnTranscriptReducer(activity, { type: "reset", startedAt: null });
@@ -913,8 +938,13 @@ export function createConversationController(options: ConversationControllerOpti
     if (run.askedQuestion && run.sessionId) void refreshPending(run.sessionId, run.identity);
   };
 
-  /** The turn is still running server-side: paint the mirror and follow. */
+  /** A follow observes existing work; it never resubmits the request. */
   const enterDisconnect = (run: DirectRun) => {
+    if (run.codingPlan && !run.accepted) {
+      rejectBeforeAcceptance(run, run.refused?.code ?? "stream_interrupted", run.refused?.message, run.refused?.notice);
+      if (run.sessionId) { historyEpoch++; void reloadHistory(); publishNow(); }
+      return;
+    }
     run.closed = true;
     run.result = "disconnected";
     coordinator.disconnect(run.identity);
@@ -957,6 +987,10 @@ export function createConversationController(options: ConversationControllerOpti
     if (!text && !fileIds.length && !recordingIds.length) return "empty";
     const extras = conversationBodyExtrasSchema.safeParse(input.bodyExtras ?? {});
     if (!extras.success) return "invalid";
+    if (isPersonalPlan(extras.data.model) && (room || extras.data.sessionAudience !== "personal" ||
+      extras.data.appOrigin !== "chat" || extras.data.midTurn || extras.data.mode || input.override?.retryOfTurnId ||
+      input.override?.truncateFromMessageId || (input.responseGroup?.length ?? 0) > 1 ||
+      presentations.get(input.presentationId)?.capabilities.profile !== "page")) return "invalid";
     const directLive = direct !== null && !direct.closed && owns(direct);
     // An addressed room message during a teammate's followed turn is saved
     // first and handed to that turn (chat-parity D3); it is not a new turn.
@@ -993,6 +1027,7 @@ export function createConversationController(options: ConversationControllerOpti
     const profile = profileOf(input.presentationId) === "dock" ? DOCK_TURN_TRANSCRIPT : FULL_PAGE_TURN_TRANSCRIPT;
     const identity = coordinator.begin(sessionId);
     const run: DirectRun = {
+      codingPlan: isPersonalPlan(plan.extras.model), adoptComposer: input.adoptComposer,
       identity, abort: new AbortController(), sessionId, originator: input.presentationId, profile,
       assistantId: plan.assistantId, localUserId: `local-${++localSeq}`, accepted: continuation, closed: false,
       stopped: false, failed: false, retryTurnId: null, inputApplied: false, refused: null, heldError: null, stoppedByServer: false, askedQuestion: false, continuation, userMessageId: continuation ? plan.sourceMessageId : null,
@@ -1028,6 +1063,7 @@ export function createConversationController(options: ConversationControllerOpti
       ...(!continuation && input.override?.truncateFromMessageId ? { truncateFromMessageId: input.override.truncateFromMessageId } : {}),
       ...(input.override?.retryOfTurnId ? { retryOfTurnId: input.override.retryOfTurnId } : {}),
       ...plan.extras,
+      ...(run.codingPlan ? { codingPlanViewerId: scope.viewerId } : {}),
       ...(plan.groupIds
         ? { roomResponseGroup: { assistantIds: plan.groupIds, ...(plan.sourceMessageId ? { sourceMessageId: plan.sourceMessageId } : {}) } }
         : {}),
@@ -1051,10 +1087,11 @@ export function createConversationController(options: ConversationControllerOpti
           // Another turn owns the session: hand the text back, then watch the winner.
           const owner = run.sessionId;
           rejectBeforeAcceptance(run, run.refused.code, run.refused.message, run.refused.notice);
-          if (owner && run.refused.code === "turn_in_flight") followTurn();
+          if (!run.codingPlan && owner && run.refused.code === "turn_in_flight") followTurn();
           return;
         }
         if (run.stoppedByServer) { settleStopped(run, stopPromise !== null); return; }
+        if (run.codingPlan && !run.accepted) { enterDisconnect(run); return; }
         const owner = run.sessionId;
         const admitted = owner !== null && await coordinator.receiveTurnEvent(
           run.identity, info.event ?? "done", { turnId: info.turnId }, () => transport.readStatus(owner), true,
@@ -1063,7 +1100,7 @@ export function createConversationController(options: ConversationControllerOpti
         if (!admitted) { enterDisconnect(run); return; }
         run.closed = true;
         run.result = run.failed ? "failed" : "completed";
-        if (!run.failed && !run.inputApplied && !run.askedQuestion && !plan.groupIds
+        if (!run.codingPlan && !run.failed && !run.inputApplied && !run.askedQuestion && !plan.groupIds
           && plan.extras.appOrigin === "chat" && !plan.extras.midTurn
           && run.retryTurnId && run.retryTurnId === coordinator.getTurnId()) {
           failedSend = {
@@ -1086,7 +1123,7 @@ export function createConversationController(options: ConversationControllerOpti
         if (refused) { rejectBeforeAcceptance(run, refused.code); return; }
         // Accepted work is reconciled, never resent: the follow stream (and its
         // status read) tells whether the turn is still running or finished.
-        if (run.accepted && run.sessionId) { enterDisconnect(run); return; }
+        if ((run.accepted || run.codingPlan) && run.sessionId) { enterDisconnect(run); return; }
         rejectBeforeAcceptance(run, "stream_failed");
       },
     }, run.abort.signal);
@@ -1727,7 +1764,9 @@ export function createConversationController(options: ConversationControllerOpti
     const owner = sessionId;
     if (disposed || !trimmed || !owner || !ACTIVE.has(phase())) return false;
     const parsed = conversationBodyExtrasSchema.safeParse(opts.bodyExtras ?? {});
-    if (!parsed.success) return false;
+    // Another presentation (or a changed picker) must not attach input to
+    // this personal run, or auto-drain a subscription turn on completion.
+    if (!parsed.success || direct?.codingPlan || isPersonalPlan(parsed.data.model)) return false;
     const assistantId = opts.assistantId ?? null;
     const inputId = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
       ? crypto.randomUUID() : `input-${scheduler.now()}-${++localSeq}`;
@@ -1945,6 +1984,16 @@ export function createConversationController(options: ConversationControllerOpti
     if (!presentations.delete(presentationId) || disposed) return;
     hidden.delete(presentationId);
     updateVisibility();
+    // A subscription belongs to its originating page, not the long-lived
+    // registry or another presentation. Allow a StrictMode re-attach first.
+    const running = direct;
+    if (running?.codingPlan && running.originator === presentationId) {
+      scheduler.setTimeout(() => {
+        if (disposed || presentations.has(presentationId) || direct !== running || running.closed) return;
+        running.abort.abort();
+        settleStopped(running, true);
+      }, 0);
+    }
     if (presentations.size === 0 && leaving?.releaseOnDetach) {
       // Deferred like the room stop, so a StrictMode replay keeps its stream.
       detachReleaseTimer = scheduler.setTimeout(() => {
@@ -2001,6 +2050,18 @@ export function createConversationController(options: ConversationControllerOpti
     },
     attach,
     detach,
+    /** A fresh page created its private session during upload, before a POST. */
+    adoptIdleSession(id: string, presentationId: string, adopt?: ConversationSendInput["adoptComposer"]): boolean {
+      if (!id || disposed || room || sessionId || follow || (direct && !direct.closed) || ACTIVE.has(phase()) ||
+        presentations.get(presentationId)?.capabilities.profile !== "page") return false;
+      const identity = coordinator.capture();
+      if (!coordinator.isCurrent(identity) || !reserveSession(id, adopt)) return false;
+      if (!coordinator.adoptSession(identity, id)) return false;
+      sessionId = id;
+      dispatch({ type: "session/set", sessionId: id });
+      publishNow();
+      return true;
+    },
     send,
     queue,
     stop,

@@ -106,11 +106,12 @@ export function createConversationRegistry(options: ConversationRegistryOptions)
     later(evict, 0);
   };
 
-  const rekey = (entry: Entry, sessionId: string) => {
+  const rekey = (entry: Entry, sessionId: string, moveComposer?: () => boolean) => {
     const target = entryKey(entry.scope, { sessionId });
     const existing = entries.get(target);
-    if (existing && existing !== entry) return; // never merge two controllers
-    if (entries.get(entry.key) === entry) {
+    if (existing && existing !== entry) return false; // never merge two controllers
+    if (entries.get(entry.key) !== entry || (moveComposer && !moveComposer())) return false;
+    if (entry.key !== target) {
       entries.delete(entry.key);
       // A presentation still rendering with the provisional key keeps
       // reaching the same controller until it learns the session id.
@@ -118,6 +119,7 @@ export function createConversationRegistry(options: ConversationRegistryOptions)
     }
     entry.key = target;
     entries.set(target, entry);
+    return true;
   };
 
   function acquire(scope: ConversationScope, part: ConversationPart, init: { room?: boolean } = {}): ConversationController {
@@ -134,7 +136,7 @@ export function createConversationRegistry(options: ConversationRegistryOptions)
       scope,
       sessionId: "sessionId" in part ? part.sessionId : null,
       room: init.room,
-      onSessionAdopted: (sessionId) => { if (entry) rekey(entry, sessionId); },
+      onSessionAdopted: (sessionId, moveComposer) => !!entry && rekey(entry, sessionId, moveComposer),
       onChange: () => { if (entry && controller.presentationCount() === 0) scheduleEviction(); },
     });
     entry = { key, scope, controller, lastUsed: ++clock };
@@ -252,9 +254,9 @@ export function installConversationIdentityHooks(registry: ConversationRegistry,
 
 const apiOrigin = () => (publicRuntimeConfig().apiUrl ?? "http://localhost:4000").replace(/\/$/, "");
 
-export function createDefaultConversationTransport(): ConversationTransport {
+export function createDefaultConversationTransport(viewerId?: string): ConversationTransport {
   return {
-    authFetch: (url, init) => authFetch(String(url), init),
+    authFetch: (url, init) => authFetch(String(url), init, viewerId),
     apiUrl: apiOrigin(),
     readStatus: readChatTurnStatus,
     stopTurn: (sessionId, turnId) => stopTurn(sessionId, turnId),
@@ -263,7 +265,7 @@ export function createDefaultConversationTransport(): ConversationTransport {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sessionId, toolCallId, decision, ...(comment ? { comment } : {}) }),
-      });
+      }, viewerId);
       return { ok: res.ok, status: res.status };
     },
     respondRestored: (approvalId, decision, comment, options) =>
@@ -301,9 +303,8 @@ let shared: ConversationRegistry | null = null;
 /** This renderer's registry. A desktop chat window is a separate realm with its own. */
 export function conversationRegistry(): ConversationRegistry {
   if (shared) return shared;
-  const transport = createDefaultConversationTransport();
   shared = createConversationRegistry({
-    createController: (init) => createConversationController({ ...init, transport }),
+    createController: (init) => createConversationController({ ...init, transport: createDefaultConversationTransport(init.scope.viewerId) }),
     currentIdentity: () => {
       const viewerId = optional(() => userModule.getUserInfo())?.id;
       return viewerId ? { viewerId, apiOrigin: apiOrigin() } : null;

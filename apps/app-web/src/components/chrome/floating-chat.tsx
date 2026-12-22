@@ -2123,7 +2123,9 @@ export function FloatingChat({
   // Capture saves have their own serial lane. Never gate chat/attachments on
   // this uploader's busy state: the recorder reports its background progress.
   const captureUpload = useRecordingUpload(workspaceId, activeAssistantId);
+  const voiceDestination = useMemo(() => ({}), [controller, activeAssistantId, model, researchMode, customEndpoint?.key, metered?.key]);
   const recorder = useDockRecorder({
+    voiceDestination,
     enabled: !!workspaceId && !!activeAssistantId,
     workspaceId,
     assistantId: activeAssistantId,

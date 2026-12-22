@@ -4,11 +4,14 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useFileAttachments } from "../use-file-attachments";
+import { confirmDialog } from "@/components/ui/confirm-dialog";
 
-const { authFetch } = vi.hoisted(() => ({ authFetch: vi.fn() }));
-vi.mock("@/lib/auth-fetch", () => ({ authFetch }));
+const { authFetch, getValidAccessToken, user } = vi.hoisted(() => ({ authFetch: vi.fn(), getValidAccessToken: vi.fn(), user: { id: "viewer" } }));
+vi.mock("@/lib/auth-fetch", () => ({ authFetch, getValidAccessToken }));
+vi.mock("@/lib/user", () => ({ getUserInfo: () => user }));
+const token = `test.${btoa(JSON.stringify({ sub: "viewer" }))}.test`;
 vi.mock("@/lib/runtime-public-config", () => ({ publicRuntimeConfig: () => ({ apiUrl: "https://api.test" }) }));
-vi.mock("@/lib/i18n/client", () => ({ useT: () => ({ attachments: {} }) }));
+vi.mock("@/lib/i18n/client", () => ({ useT: () => ({ attachments: { readPdfBody: "Read {fileName} ({pages} pages)?" } }) }));
 vi.mock("@/components/ui/confirm-dialog", () => ({ confirmDialog: vi.fn() }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -44,6 +47,8 @@ function body(index = 0): FormData {
 }
 beforeEach(async () => {
   authFetch.mockReset();
+  user.id = "viewer";
+  getValidAccessToken.mockReset().mockResolvedValue(token);
   sessionId = undefined;
   options = undefined;
   host = document.createElement("div");
@@ -55,9 +60,77 @@ afterEach(() => {
   act(() => root?.unmount());
   root = undefined;
   host.remove();
+  vi.unstubAllGlobals();
 });
 
 describe("[COMP:app-web/file-attachments] hook session adoption", () => {
+  const uploadOwner = { workspaceId: "workspace", viewerId: "viewer" };
+  it.each(["saved", "401", "mismatch", "missing", "changed account", "wrong token", "no viewer", "wrong viewer"])(
+    "pins Chat uploads and validates response ownership: %s", async scenario => {
+      const onSessionReady = vi.fn();
+      if (scenario === "no viewer") user.id = "";
+      if (scenario === "wrong viewer") user.id = "other";
+      if (scenario === "wrong token") getValidAccessToken.mockResolvedValueOnce(`test.${btoa(JSON.stringify({ sub: "other" }))}.test`);
+      if (scenario === "mismatch") sessionId = "original";
+      options = { uploadOwner, getUploadContext: () => sessionId ? undefined : { fields: { channelId: "new" }, onSessionReady } };
+      await render();
+      const request = vi.fn(async (_url: string, _init: RequestInit) => ({ ok: scenario !== "401", json: async () => {
+        if (scenario === "changed account") user.id = "other";
+        return response(scenario === "missing" ? undefined : "returned").json();
+      } }));
+      vi.stubGlobal("fetch", request);
+      await act(async () => { await latest.upload([file()]); });
+      expect(authFetch).not.toHaveBeenCalled();
+      expect(request).toHaveBeenCalledTimes(["no viewer", "wrong viewer", "wrong token"].includes(scenario) ? 0 : 1);
+      if (request.mock.calls.length) {
+        const [url, init] = request.mock.calls[0];
+        expect(url).toBe("https://api.test/api/files/upload");
+        expect(new Headers(init.headers).get("Authorization")).toBe(`Bearer ${token}`);
+        expect(init.redirect).toBe("error");
+      }
+      expect(onSessionReady).toHaveBeenCalledTimes(scenario === "saved" ? 1 : 0);
+      expect(latest.fileIds()).toEqual(scenario === "saved" ? ["file-1"] : []);
+      expect(latest.uploading).toBe(false);
+      expect(latest.tray.pending.size).toBe(0);
+    },
+  );
+  it("does not make a paid PDF sendable before confirmation or after cancellation", async () => {
+    const decision = deferred<boolean>();
+    vi.mocked(confirmDialog).mockReturnValueOnce(decision.promise);
+    authFetch.mockResolvedValueOnce(Response.json({ files: [{ id: "pdf", needsReadConfirm: true }] }));
+    const { pending } = await startUpload("long.pdf");
+    expect(confirmDialog).toHaveBeenCalledOnce();
+    expect(latest.uploading).toBe(true);
+    expect(latest.fileIds()).toEqual([]);
+    await act(async () => { decision.resolve(false); await pending; });
+    expect(latest.tray.occupied()).toBe(false);
+  });
+  it("refuses a changed model or assistant even when the same tray is still mounted", async () => {
+    const onSessionReady = vi.fn();
+    options = { uploadOwner, uploadDestination: {}, getUploadContext: () => ({ fields: { channelId: "new" }, onSessionReady }) };
+    await render();
+    const request = deferred<Response>();
+    vi.stubGlobal("fetch", vi.fn().mockReturnValue(request.promise));
+    const { pending } = await startUpload();
+    options = { ...options, uploadDestination: {} };
+    await render();
+    await act(async () => { request.resolve(Response.json(await response("session").json())); await pending; });
+    expect(onSessionReady).not.toHaveBeenCalled();
+    expect(latest.fileIds()).toEqual([]);
+    expect(latest.attachments[0].status).toBe("error");
+  });
+  it("does not start the POST if the chip was removed during credential refresh", async () => {
+    options = { uploadOwner };
+    await render();
+    const refresh = deferred<string>();
+    getValidAccessToken.mockReturnValueOnce(refresh.promise);
+    vi.stubGlobal("fetch", vi.fn());
+    const { pending } = await startUpload();
+    act(() => latest.remove(latest.attachments[0].localId));
+    await act(async () => { refresh.resolve(token); await pending; });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(latest.tray.occupied()).toBe(false);
+  });
   it("posts fresh-pane context and adopts response.sessionId before files become sendable", async () => {
     const request = deferred<ReturnType<typeof response>>();
     authFetch.mockReturnValueOnce(request.promise).mockResolvedValue(response("server-session", "file-2"));

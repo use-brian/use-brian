@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DockRecorderApi } from "../use-dock-recorder";
 import {
   getDockRecorderController,
+  currentVoiceSessionCreator,
   ensureDockRecorderInteractionSession,
   InteractionSessionUnavailable,
   getDockRecorderSessionId,
@@ -71,12 +72,15 @@ it("creates a fresh session on the visible main surface, never the hidden floati
   const ensure = vi.fn(async () => "main-personal");
   registerDockRecorderChatTarget({ getSessionId: () => undefined, sendVoiceClip: async () => true, ensureInteractionSession: ensure });
   expect(getDockRecorderSessionId(() => "hidden")).toBeUndefined();
+  expect(currentVoiceSessionCreator()).toBe(ensure);
   await expect(ensureDockRecorderInteractionSession(fallback)).resolves.toBe("main-personal");
   expect(ensure).toHaveBeenCalledOnce(); expect(fallback).not.toHaveBeenCalled();
 });
 it("rejects unsupported feed/shared targets before requesting backend interaction", async () => {
   const fallback = vi.fn(async () => "hidden");
+  registerDockRecorderChatTarget({ getSessionId: () => undefined, sendVoiceClip: async () => true, ensureInteractionSession: fallback });
   registerDockRecorderChatTarget({ getSessionId: () => "room", sendVoiceClip: async () => true });
+  expect(currentVoiceSessionCreator()).toBeUndefined();
   await expect(ensureDockRecorderInteractionSession(fallback)).rejects.toBeInstanceOf(InteractionSessionUnavailable);
   expect(fallback).not.toHaveBeenCalled();
 });
