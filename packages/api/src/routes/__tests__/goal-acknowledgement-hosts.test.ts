@@ -13,7 +13,7 @@ const adapters = [
   ['Telegram', source('../telegram-byo.ts')],
   ['Slack', source('../slack.ts')],
   ['Discord', source('../discord.ts')],
-  ['Feishu/Lark', source('../feishu.ts')],
+  ['Feishu/Lark', source('../feishu.ts'), /post:\s*richPost\(goalAccepted\(message\)\)/],
   ['Microsoft Teams', source('../msteams.ts')],
   ['WeChat', source('../wechat.ts')],
   ['WhatsApp Cloud', source('../whatsapp-cloud.ts')],
@@ -22,8 +22,8 @@ const adapters = [
 ] as const
 
 describe('[COMP:goals/acknowledgement] messaging adapter hosts', () => {
-  it.each(adapters)('delivers structural acceptance feedback on %s', (_name, host) => {
+  it.each(adapters)('delivers structural acceptance feedback on %s', (_name, host, delivery?: RegExp) => {
     expect(host).toContain('onGoalAccepted')
-    expect(host).toMatch(/adapter\.sendMessage\([\s\S]{0,180}text: message/)
+    expect(host).toMatch(delivery ?? /adapter\.sendMessage\([\s\S]{0,180}text: message/)
   })
 })

@@ -8,6 +8,7 @@ import { DeliveryAudienceUnverifiedError } from '../../context-scope/delivery-au
 import { copy, richPost } from '../../feishu/presentation.js'
 import { FeishuApiError } from '../../feishu/client.js'
 import { sdkTransport } from '../../feishu/__tests__/sdk-transport.js'
+import { GOAL_ACCEPTED_CHANNEL_MESSAGE } from '../../goals/acknowledgement.js'
 import { ChannelReplyWithheldError } from '../channel-pipeline.js'
 
 const mocks = vi.hoisted(() => ({
@@ -427,6 +428,35 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     expect(cleanup?.url).toMatch(/\/open-apis\/im\/v1\/messages\/om_status$/)
     expect(JSON.stringify(cleanup?.data)).toContain('Response sent below.')
     expect(assertRecipientCurrent).toHaveBeenCalledOnce()
+  })
+
+  it('[COMP:goals/acknowledgement] sends localized goal acceptance separately from the answer in the original topic', async () => {
+    const { factory, request: providerRequest } = sdkTransport()
+    const { createFeishuApi } = await vi.importActual<typeof import('../../feishu/client.js')>('../../feishu/client.js')
+    mocks.createFeishuApi.mockImplementation((credentials, _, dispatch) => dispatch
+      ? createFeishuApi(credentials, factory, dispatch) : mocks.api)
+    let delivery: unknown
+    mocks.processChannelMessage.mockImplementation(async ({ hooks }) => {
+      hooks.bindDeliveryAuthority({ assertCurrent: async () => {}, assertRecipientCurrent: async () => {} })
+      await hooks.onGoalAccepted(GOAL_ACCEPTED_CHANNEL_MESSAGE, 'goal-1')
+      delivery = await hooks.sendResponse('Final answer')
+    })
+    const { app } = setup()
+    const message = normalizedMessage({ messageId: 'om_current', threadId: 'omt_topic', rootId: 'om_root' })
+    await request(app).post('/internal/feishu/inbound').set('X-Connector-Secret', 'shared-secret')
+      .send({ channelId: CHANNEL_ROW_ID, message }).expect(202)
+
+    await vi.waitFor(() => expect(delivery).toEqual({ channelMessageId: 'om_reply' }))
+    const calls = providerRequest.mock.calls.map(([call]) => call)
+    expect(calls).toHaveLength(2)
+    for (const call of calls) {
+      expect(call.url).toMatch(/\/open-apis\/im\/v1\/messages\/om_current\/reply$/)
+      expect(call.data).toMatchObject({ msg_type: 'post', reply_in_thread: true })
+    }
+    const [receipt, answer] = calls.map(call => JSON.parse((call.data as { content: string }).content))
+    expect(receipt.en_us.content[0][0].text).toBe(GOAL_ACCEPTED_CHANNEL_MESSAGE)
+    expect(receipt.zh_cn.content[0][0].text).toBe('已接受目标，Autopilot 已开始执行。')
+    expect(answer.zh_cn.content[0][0].text).toBe('Final answer')
   })
 
   it('edits tool progress and the final answer in the same topic when CardKit permission is denied', async () => {
