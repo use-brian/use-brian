@@ -64,7 +64,7 @@ describe("personal Coding Plan connection", () => {
     expect(host.querySelector('[role="status"]')?.textContent).toBe(t.noKey);
     expect(host.querySelector('button[type="submit"]')?.hasAttribute("disabled")).toBe(true);
     expect(host.querySelector("details")).toBeNull();
-    expect(host.textContent).not.toMatch(/¥|Credits|pricing/);
+    expect(host.textContent).not.toMatch(/¥|Credits|pricing|Save verifies|authorization|custom backends/);
     let resolve!: (result: Response) => void;
     authFetch.mockReturnValueOnce(new Promise<Response>(done => { resolve = done; }));
     await enter(secret); await click(en.workspaceDetailInline.save);
@@ -94,6 +94,25 @@ describe("personal Coding Plan connection", () => {
     expect(authFetch.mock.calls.map(call => call[1].method)).toEqual(["GET", "PUT", "GET"]);
     expect(host.querySelector('[role="status"]')?.textContent).toBe(t.noKey);
     expect(password().value).toBe("");
+  });
+
+  it.each(Object.keys(t.errors) as Array<keyof typeof t.errors>)("explains %s without rendering provider text or credentials", async code => {
+    await show("one", "aliyun-token-plan");
+    await enter(secret);
+    authFetch.mockResolvedValueOnce(Response.json({ code, message: secret }, { status: code === "viewer_changed" ? 403 : 422 }));
+    await click(en.workspaceDetailInline.save);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(t.errors[code]);
+    expect(host.textContent).not.toContain(secret);
+    expect(host.querySelector('[role="status"]')?.textContent).toBe(t.noKey);
+    expect(password().disabled).toBe(false);
+  });
+
+  it("does not echo unrecognized backend error codes", async () => {
+    await show("one", "aliyun-token-plan"); await enter(secret);
+    authFetch.mockResolvedValueOnce(Response.json({ code: secret, message: secret }, { status: 422 }));
+    await click(en.workspaceDetailInline.save);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(t.failed);
+    expect(host.textContent).not.toContain(secret);
   });
 
   it("recovers a cold status failure without reflecting the response", async () => {

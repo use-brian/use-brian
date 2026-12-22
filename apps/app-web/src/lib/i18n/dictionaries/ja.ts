@@ -4442,7 +4442,6 @@ export const ja: Dictionary = {
       tokenPlan: {
         title: "Aliyun Token Plan API キー · 北京", model: "Qwen 3.7 Plus · Token Plan（北京）",
         key: "Token Plan API キー", replace: "Token Plan API キーを置き換える", placeholder: "北京の Token Plan API キーを貼り付け（sk-sp-…）",
-        helper: "保存時のキーの検証は利用枠を消費します。Aliyun の標準規約では独自のバックエンドからの利用は禁止されています。この環境での利用が明示的に許可された場合のみ使用してください。",
         unavailable: "Token Plan は接続済みのアカウントと非公開チャットのアシスタント1人が必要です。リサーチには別のモデルを選択してください。",
       },
       codingPlan: {
@@ -4450,6 +4449,19 @@ export const ja: Dictionary = {
         description: "このワークスペースの非公開チャット専用の個人キーです。他のメンバーは使用できません。",
         helper: "保存時のキーの検証は利用枠を消費します。Alibaba Cloud の許可がある場合のみ使用してください。バックグラウンド処理には別料金がかかる場合があります。",
         noKey: "キー未設定", verifying: "検証中…",
+        errors: {
+          invalid_coding_plan_key: "sk-sp- で始まるプランのキー全体を、空白やマスク文字なしで貼り付けてください。",
+          endpoint_auth_failed: "Alibaba Cloud がキーを拒否しました（401）。プラン、リージョン、有効期限を確認してください。",
+          endpoint_access_denied: "Alibaba Cloud がアクセスを拒否しました（403）。プランで Qwen 3.7 Plus が利用可能か確認してください。",
+          endpoint_limited: "Alibaba Cloud がリクエストを制限しました（429）。残りの利用枠を確認するか、後でお試しください。",
+          endpoint_model_missing: "このプランのエンドポイントに Qwen 3.7 Plus が見つかりません（404）。",
+          endpoint_unreachable: "Brian から Alibaba Cloud に接続できません。サーバーのネットワーク接続を確認してください。",
+          endpoint_timeout: "Alibaba Cloud の検証が 30 秒以内に完了しませんでした。もう一度お試しください。",
+          endpoint_tools_unsupported: "モデルが必要なツール呼び出しを返しませんでした。キーは保存されていません。",
+          endpoint_invalid_response: "Alibaba Cloud から有効な検証応答がありませんでした。キーは保存されていません。",
+          coding_plan_unavailable: "保存済みの接続にアクセスできません。サーバーの認証情報ストレージを確認してください。",
+          viewer_changed: "正しいワークスペースにログインしていることを確認し、設定を開き直してください。",
+        },
         model: "Qwen 3.7 Plus · Coding Plan",
         hint: "非公開チャット専用。有料モデルへの自動切替なし。",
         key: "Coding Plan API キー", replace: "Coding Plan API キーを置き換える", placeholder: "国際版 Coding Plan API キーを貼り付け（sk-sp-…）", disconnect: "切断",

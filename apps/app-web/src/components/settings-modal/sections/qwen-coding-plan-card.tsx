@@ -3,7 +3,7 @@
 import { ALIYUN_TOKEN_PLAN, QWEN_CODING_PLAN, type PersonalPlanSelector } from "@use-brian/shared/model-registry";
 import { useId, useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
-import { codingPlanRequest } from "@/lib/api/qwen-coding-plan";
+import { codingPlanRequest, CodingPlanRequestError } from "@/lib/api/qwen-coding-plan";
 import { useT } from "@/lib/i18n/client";
 import { evictSurfaceCacheKey, seedSurfaceCache } from "@/lib/surface-cache";
 import { getUserInfo, subscribeUserInfo } from "@/lib/user";
@@ -30,21 +30,21 @@ function Connection({ workspaceId, viewerId, cacheKey, connected, plan }: { work
   const inputId = useId();
   const [secret, setSecret] = useState("");
   const [pending, setPending] = useState<"verify" | "disconnect" | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<CodingPlanRequestError["code"] | "failed" | null>(null);
   const saving = pending !== null;
 
   async function change(disconnect: boolean) {
     if (saving || getUserInfo()?.id !== viewerId || (!disconnect && !secret.trim())) return;
     setPending(disconnect ? "disconnect" : "verify");
-    setFailed(false);
+    setFailure(null);
     try {
       // PUT verifies with the selected provider before committing the key.
       const next = await codingPlanRequest(workspaceId, viewerId, disconnect ? "disconnect" : { apiKey: secret.trim() }, plan);
       setSecret("");
       evictSurfaceCacheKey(cacheKey);
       seedSurfaceCache(cacheKey, next);
-    } catch {
-      setFailed(true);
+    } catch (error) {
+      setFailure(error instanceof CodingPlanRequestError ? error.code : "failed");
     } finally {
       setPending(null);
     }
@@ -64,7 +64,7 @@ function Connection({ workspaceId, viewerId, cacheKey, connected, plan }: { work
       </label>
       <input id={inputId} type="password" autoComplete="off" spellCheck={false} placeholder={labels.placeholder}
         className="min-h-11 md:min-h-0 w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        value={secret} maxLength={2048} disabled={saving} onChange={event => { setSecret(event.target.value); setFailed(false); }} />
+        value={secret} maxLength={2048} disabled={saving} onChange={event => { setSecret(event.target.value); setFailure(null); }} />
       <div className="flex items-center gap-2">
         <button type="submit" disabled={saving || !secret.trim()}
           className="min-h-11 md:min-h-0 text-sm font-medium bg-action text-action-foreground px-4 py-2 rounded-lg hover:bg-action/90 transition-colors disabled:opacity-50">
@@ -76,7 +76,7 @@ function Connection({ workspaceId, viewerId, cacheKey, connected, plan }: { work
         </button>}
       </div>
     </form>
-    {failed && <p role="alert" className="text-xs text-destructive">{t.failed}</p>}
-    <p className="text-[12px] text-muted-foreground pt-1 leading-relaxed">{beijing ? tokenPlan.helper : t.helper}</p>
+    {failure && <p role="alert" className="text-xs text-destructive">{failure === "failed" ? t.failed : t.errors[failure]}</p>}
+    {!beijing && <p className="text-[12px] text-muted-foreground pt-1 leading-relaxed">{t.helper}</p>}
   </section>;
 }

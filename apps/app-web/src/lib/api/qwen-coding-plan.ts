@@ -7,6 +7,17 @@ import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 const status = z.object({ enabled: z.boolean(), connected: z.boolean() });
 export type CodingPlanStatus = z.infer<typeof status>;
 
+// Only fixed categories cross into the UI. Never display an upstream body,
+// unknown code, or exception message: any of them may contain a bearer.
+const failureCode = z.enum([
+  "invalid_coding_plan_key", "endpoint_auth_failed", "endpoint_access_denied", "endpoint_limited",
+  "endpoint_model_missing", "endpoint_unreachable", "endpoint_timeout", "endpoint_tools_unsupported",
+  "endpoint_invalid_response", "coding_plan_unavailable", "viewer_changed",
+]);
+export class CodingPlanRequestError extends Error {
+  constructor(readonly code: z.infer<typeof failureCode>) { super(code); }
+}
+
 export async function codingPlanRequest(workspaceId: string, viewerId: string, action: "status" | "disconnect" | { apiKey: string }, plan: PersonalPlanSelector = QWEN_CODING_PLAN.selector) {
   const base = publicRuntimeConfig().apiUrl ?? "http://localhost:4000";
   const response = await authFetch(`${base}/api/workspaces/${encodeURIComponent(workspaceId)}/me/${plan}?viewerId=${encodeURIComponent(viewerId)}`, {
@@ -15,6 +26,12 @@ export async function codingPlanRequest(workspaceId: string, viewerId: string, a
       method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ apiKey: action.apiKey }),
     }),
   }, viewerId);
-  if (!response.ok) throw new Error("coding_plan_request_failed");
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) throw new CodingPlanRequestError("viewer_changed");
+    const body = await response.json().catch(() => null);
+    const code = failureCode.safeParse(body?.code);
+    if (code.success) throw new CodingPlanRequestError(code.data);
+    throw new Error("coding_plan_request_failed");
+  }
   return status.parse(await response.json());
 }

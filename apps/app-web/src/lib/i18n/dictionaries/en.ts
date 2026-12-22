@@ -4648,7 +4648,6 @@ export const en = {
       tokenPlan: {
         title: "Aliyun Token Plan API key · Beijing", model: "Qwen 3.7 Plus · Token Plan (Beijing)",
         key: "Token Plan API key", replace: "Replace Token Plan API key", placeholder: "Paste your Beijing Token Plan API key (sk-sp-…)",
-        helper: "Save verifies your key using plan quota. Aliyun’s standard terms exclude custom backends. Use only with express authorization for this deployment.",
         unavailable: "Token Plan requires a connected account and one assistant in a private Chat. Choose another model for Research.",
       },
       codingPlan: {
@@ -4656,6 +4655,19 @@ export const en = {
         description: "Use your personal key for private Chat in this workspace. Other members cannot use it.",
         helper: "Save verifies your key using plan quota. Use only with Alibaba Cloud’s permission. Background tasks may incur separate charges.",
         noKey: "No key set", verifying: "Verifying…",
+        errors: {
+          invalid_coding_plan_key: "Paste the full subscription key starting with sk-sp-, without spaces or masking characters.",
+          endpoint_auth_failed: "Alibaba Cloud rejected the key (401). Check the plan, region and subscription expiry.",
+          endpoint_access_denied: "Alibaba Cloud denied access (403). Check that this subscription includes Qwen 3.7 Plus.",
+          endpoint_limited: "Alibaba Cloud limited the request (429). Check remaining quota or try again later.",
+          endpoint_model_missing: "Qwen 3.7 Plus was not found on this plan’s endpoint (404).",
+          endpoint_unreachable: "Brian could not reach Alibaba Cloud. Check the server’s network connection.",
+          endpoint_timeout: "Alibaba Cloud did not finish verification within 30 seconds. Try again.",
+          endpoint_tools_unsupported: "The model did not return the required tool call. The key was not saved.",
+          endpoint_invalid_response: "Alibaba Cloud did not return a valid verification response. The key was not saved.",
+          coding_plan_unavailable: "Brian could not access the saved connection. Check the server’s credential storage.",
+          viewer_changed: "Check that you’re signed in to the correct workspace, then reopen Settings.",
+        },
         model: "Qwen 3.7 Plus · Coding Plan",
         hint: "Private Chat only. No paid fallback.",
         key: "Coding Plan API key", replace: "Replace Coding Plan API key", placeholder: "Paste your international Coding Plan API key (sk-sp-…)", disconnect: "Disconnect",

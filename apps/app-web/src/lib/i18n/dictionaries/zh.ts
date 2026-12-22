@@ -4429,7 +4429,6 @@ export const zh: Dictionary = {
       tokenPlan: {
         title: "阿里雲百煉 Token Plan API 金鑰 · 北京", model: "Qwen 3.7 Plus · Token Plan（北京）",
         key: "Token Plan API 金鑰", replace: "更換 Token Plan API 金鑰", placeholder: "貼上北京地區的 Token Plan API 金鑰（sk-sp-…）",
-        helper: "儲存時會驗證金鑰並消耗方案額度。阿里雲標準條款禁止自訂後端呼叫。僅在阿里雲明確授權此部署後使用。",
         unavailable: "Token Plan 需要已連線的帳號，且私人聊天只能選擇一位助理。研究模式請選擇其他模型。",
       },
       codingPlan: {
@@ -4437,6 +4436,19 @@ export const zh: Dictionary = {
         description: "個人金鑰僅用於你在此工作區的私人聊天，其他成員無法使用。",
         helper: "儲存時會驗證金鑰並消耗方案額度。請僅在取得阿里雲許可後使用。背景任務可能另行收費。",
         noKey: "尚未設定金鑰", verifying: "正在驗證…",
+        errors: {
+          invalid_coding_plan_key: "請貼上以 sk-sp- 開頭的完整方案金鑰，不要包含空格或遮罩字元。",
+          endpoint_auth_failed: "阿里雲拒絕了金鑰（401）。請檢查方案、地區和訂閱有效期。",
+          endpoint_access_denied: "阿里雲拒絕存取（403）。請確認方案支援 Qwen 3.7 Plus。",
+          endpoint_limited: "阿里雲限制了請求（429）。請檢查剩餘額度或稍後重試。",
+          endpoint_model_missing: "此方案的端點找不到 Qwen 3.7 Plus（404）。",
+          endpoint_unreachable: "Brian 無法連線至阿里雲。請檢查伺服器的網路連線。",
+          endpoint_timeout: "阿里雲未在 30 秒內完成驗證。請重試。",
+          endpoint_tools_unsupported: "模型未傳回所需的工具呼叫。金鑰未儲存。",
+          endpoint_invalid_response: "阿里雲未傳回有效的驗證回應。金鑰未儲存。",
+          coding_plan_unavailable: "Brian 無法存取已儲存的連線。請檢查伺服器的憑證儲存設定。",
+          viewer_changed: "請確認已登入正確的工作區，然後重新開啟設定。",
+        },
         model: "Qwen 3.7 Plus · Coding Plan",
         hint: "僅限私人聊天。不會自動切換至付費模型。",
         key: "Coding Plan API 金鑰", replace: "更換 Coding Plan API 金鑰", placeholder: "貼上國際版 Coding Plan API 金鑰（sk-sp-…）", disconnect: "中斷連線",
