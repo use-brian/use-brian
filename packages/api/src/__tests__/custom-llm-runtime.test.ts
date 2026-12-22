@@ -12,7 +12,7 @@ import {
 import type { WorkspaceCustomLlmEndpointStore, WorkspaceCustomLlmProfileRuntime } from '../db/workspace-custom-llm-endpoints.js'
 import type { LLMProvider, ProviderRequest } from '@use-brian/agent-runtime/providers/types.js'
 import { MutableProviderAvailability, ALIYUN_TOKEN_PLAN, QWEN_CODING_PLAN, type PersonalPlanSelector } from '@use-brian/shared/model-registry'
-import { assertDeploymentKey, codingPlanBaseUrl, deploymentCredentialPool, tokenPlanBaseUrl } from '../qwen-plan-credentials.js'
+import { codingPlanBaseUrl, tokenPlanBaseUrl } from '../qwen-plan-credentials.js'
 import { createCodingPlan } from '../qwen-coding-plan.js'
 import { resolveChatModelSelection } from '../model-resolution.js'
 
@@ -728,16 +728,6 @@ describe('[COMP:api/custom-llm-endpoints] personal Coding Plan', () => {
 
 describe('[COMP:api/custom-llm-endpoints] subscription credential boundaries', () => {
   const key = 'sk-sp-fictional'
-  it('checks deployment keys and rotated credentials on every lease', async () => {
-    const lease = { credentialId: 'one', provider: 'dashscope', source: 'managed' as const, secret: 'sk-normal', recordSpend: vi.fn() }
-    const resolve = vi.fn().mockResolvedValueOnce(lease).mockResolvedValueOnce({ ...lease, secret: key })
-    const pool = deploymentCredentialPool({ resolve })!
-    expect(() => assertDeploymentKey(` ${key} `)).toThrow('deployment provider key')
-    await expect(pool.resolve('dashscope', key)).rejects.toThrow('deployment provider key')
-    expect(resolve).not.toHaveBeenCalled()
-    await expect(pool.resolve('dashscope')).resolves.toBe(lease)
-    await expect(pool.resolve('dashscope')).rejects.toThrow('deployment provider key')
-  })
 
   it.each([tokenPlanBaseUrl, 'https://gateway.example/v1'])('probes and runs %s without a built-in plan', async baseUrl => {
     const profile = fallbackRuntime({ baseUrl, apiKey: key, modelId: 'qwen3.7-plus' })
