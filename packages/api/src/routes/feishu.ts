@@ -116,6 +116,9 @@ export type FeishuRouteOptions = Omit<DiscordRouteOptions, 'ingestChannelMediaRe
 }
 
 const STATUS_THROTTLE_MS = 1200
+const POST_EDIT_LIMIT = 20
+const PROGRESS_EDIT_LIMIT = POST_EDIT_LIMIT - 2 // Reserve the answer and a fallback completion notice.
+const FEISHU_EDIT_LIMIT_REACHED = '230072'
 const SEEN_CHAT_STALE_MS = 60 * 60 * 1000
 
 /**
@@ -1264,6 +1267,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
     let cardAttempted = false
     let statusClosed = false
     let statusMessageId: string | undefined
+    let postEditAttempts = 0
     let postProgressFailed = false
     let fallbackReplySent = false
     let pendingConfirmation = false
@@ -1279,13 +1283,15 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
     }
 
     async function editStatusPost(messageId: string, text: string, phase: 'progress' | 'terminal'): Promise<void> {
+      // Count before dispatch, including requests whose outcome is uncertain.
+      postEditAttempts++
       try {
         await adapter.editMessage(incoming.channelId, messageId, { text, format: 'markdown' },
           replyTarget ? { threadTs: replyTarget } : undefined)
       } catch (error) {
         postProgressFailed = true
         const code = feishuProviderErrorCode(error)
-        if (code === FEISHU_PERMISSION_DENIED) statusMessageId = undefined
+        if (code === FEISHU_PERMISSION_DENIED || code === FEISHU_EDIT_LIMIT_REACHED) statusMessageId = undefined
         console.warn(`[feishu] ${phase} post edit failed (code=${code ?? 'unavailable'})`)
         throw error
       }
@@ -1304,6 +1310,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
         return
       }
       if (statusMessageId) {
+        if (postEditAttempts >= PROGRESS_EDIT_LIMIT) return
         // Opening the post or announcing a phase must not hide the first tool.
         if (!force) {
           const now = Date.now()
@@ -1315,6 +1322,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       }
       try {
         lastToolEditAt = undefined
+        postEditAttempts = 0
         statusMessageId = await adapter.sendStatus(
           incoming.channelId, text, replyTarget ? { threadTs: replyTarget } : undefined,
         )
@@ -1332,7 +1340,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
         statusClosed = true
         return messageId
       }
-      if (!statusMessageId) return undefined
+      if (!statusMessageId || postEditAttempts >= POST_EDIT_LIMIT) return undefined
       const messageId = statusMessageId
       await editStatusPost(messageId, text, 'terminal')
       statusMessageId = undefined

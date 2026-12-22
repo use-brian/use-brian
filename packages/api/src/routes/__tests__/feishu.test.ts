@@ -454,6 +454,96 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     expect(assertCurrent).toHaveBeenCalledTimes(requests.length)
   })
 
+  it.each(['in place', 'separate reply', 'cleanup rejected'])(
+    'reserves two post edits after a long tool timeline (%s)',
+    async (outcome) => {
+      mocks.api.send.mockResolvedValueOnce({ messageId: 'om_status' }).mockResolvedValue({ messageId: 'om_answer' })
+      mocks.api.editPost.mockImplementation(async (_id, text) => {
+        if (text === 'Answer' && outcome !== 'in place') throw new Error('answer edit failed')
+        if (text === 'Response sent below.' && outcome === 'cleanup rejected') throw new Error('cleanup failed')
+      })
+      let receipt: unknown
+      mocks.processChannelMessage.mockImplementation(async ({ hooks }) => {
+        await hooks.onProcessingStart()
+        for (let i = 1; i <= 17; i++) await hooks.onStatus(`Phase ${i}`)
+        await hooks.onToolStart('first', 'webSearch')
+        for (let i = 18; i <= 25; i++) await hooks.onStatus(`Phase ${i}`)
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1500)
+        try {
+          await hooks.onToolResult([{ type: 'tool_result', toolUseId: 'first' }])
+        } finally {
+          clock.mockRestore()
+        }
+        const result = await hooks.sendResponse('Answer')
+        await hooks.onCleanup()
+        receipt = result
+      })
+      const { app } = setup()
+      await request(app).post('/internal/feishu/inbound').set('X-Connector-Secret', 'shared-secret')
+        .send({ channelId: CHANNEL_ROW_ID, message: normalizedMessage() }).expect(202)
+
+      const inPlace = outcome === 'in place'
+      await vi.waitFor(() => expect(receipt).toEqual({ channelMessageId: inPlace ? 'om_status' : 'om_answer' }))
+      expect(mocks.api.editPost.mock.calls.slice(17)).toEqual([
+        ['om_status', '⏳ Searching the web'],
+        ['om_status', 'Answer'],
+        ...(inPlace ? [] : [['om_status', 'Response sent below.']]),
+      ])
+      expect(mocks.api.send).toHaveBeenCalledTimes(inPlace ? 1 : 2)
+      expect(mocks.api.recallMessage).not.toHaveBeenCalled()
+    },
+  )
+
+  it('starts a fresh edit count when a confirmation closes the first post', async () => {
+    mocks.api.send
+      .mockResolvedValueOnce({ messageId: 'om_before' })
+      .mockResolvedValueOnce({ messageId: 'om_confirmation' })
+      .mockResolvedValueOnce({ messageId: 'om_after' })
+    let receipt: unknown
+    mocks.processChannelMessage.mockImplementation(async ({ hooks }) => {
+      await hooks.onProcessingStart()
+      for (let i = 0; i < 18; i++) await hooks.onStatus(`Phase ${i}`)
+      await hooks.onConfirmationRequired({
+        toolCallId: 'post-tool', toolName: 'tool', serverName: 'server', input: {}, classification: null, description: '',
+      })
+      await hooks.onStatus('Resuming')
+      await hooks.onStatus('Working')
+      receipt = await hooks.sendResponse('Done')
+    })
+    const { app } = setup()
+    await request(app).post('/internal/feishu/inbound').set('X-Connector-Secret', 'shared-secret')
+      .send({ channelId: CHANNEL_ROW_ID, message: normalizedMessage() }).expect(202)
+
+    await vi.waitFor(() => expect(receipt).toEqual({ channelMessageId: 'om_after' }))
+    expect(mocks.api.editPost.mock.calls.slice(18)).toEqual([
+      ['om_before', 'Waiting for your decision below.'],
+      ['om_after', 'Working'],
+      ['om_after', 'Done'],
+    ])
+  })
+
+  it('sends the answer once without retrying an exhausted post', async () => {
+    mocks.api.send.mockResolvedValueOnce({ messageId: 'om_status' }).mockResolvedValue({ messageId: 'om_answer' })
+    mocks.api.editPost.mockRejectedValueOnce(new FeishuApiError(
+      { response: { data: { code: 230072 } } }, 'edit_post', '/open-apis/im/v1/messages/:message_id',
+    ))
+    let receipt: unknown
+    mocks.processChannelMessage.mockImplementation(async ({ hooks }) => {
+      await hooks.onProcessingStart()
+      const result = await hooks.sendResponse('Answer')
+      await hooks.onCleanup()
+      receipt = result
+    })
+    const { app } = setup()
+    await request(app).post('/internal/feishu/inbound').set('X-Connector-Secret', 'shared-secret')
+      .send({ channelId: CHANNEL_ROW_ID, message: normalizedMessage() }).expect(202)
+
+    await vi.waitFor(() => expect(receipt).toEqual({ channelMessageId: 'om_answer' }))
+    expect(mocks.api.editPost).toHaveBeenCalledExactlyOnceWith('om_status', 'Answer')
+    expect(mocks.api.send.mock.calls.map(call => call[1])).toEqual([{ markdown: 'Thinking...' }, { markdown: 'Answer' }])
+    expect(mocks.api.recallMessage).not.toHaveBeenCalled()
+  })
+
   it('replaces task progress with access guidance and a check-before-repeat notice', async () => {
     let complete = false
     mocks.processChannelMessage.mockImplementation(async ({ hooks }) => {
