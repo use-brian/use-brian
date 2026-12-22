@@ -47,6 +47,7 @@ import type { ConnectorStore } from '../db/connector-store.js'
 import { processChannelMessage } from './channel-pipeline.js'
 import { channelUserErrorText } from './_channel-error-text.js'
 import { buildDownloadedChannelContent } from './channel-file-cache.js'
+import { channelAddress } from './channel-session.js'
 import { createEditableChannelStatus } from './channel-editable-status.js'
 import { billingPartyForAssistant } from '../billing-party.js'
 import { classifyMedia, buildDocumentFiledReply, buildOversizeDocReply } from '../ingest/channel-media-intake.js'
@@ -567,6 +568,7 @@ export function discordRoutes(options: DiscordRouteOptions): Router {
   }): Promise<void> {
     const { adapter, incoming, assistant, channelUserId, ownerId, isIdentified, routing, ingestChannelMediaRef } = params
     const channelId = incoming.channelId
+    const address = channelAddress('discord', incoming, { channelIntegrationId: params.integrationId })
 
     // Route AUDIO/VIDEO + DOCUMENT attachments to the brain: AV → recording
     // pipeline, documents → durable artifact + file_segments
@@ -627,7 +629,7 @@ export function discordRoutes(options: DiscordRouteOptions): Router {
       }
     }))
     const userContentBlocks = await buildDownloadedChannelContent(incoming.text, downloads, {
-      fileStore: options.fileStore, channelType: 'discord', channelId, userId: channelUserId, assistant, isGroupChat: incoming.isGroupChat,
+      fileStore: options.fileStore, ...address, userId: channelUserId, assistant,
     })
     if (!userContentBlocks.length && !params.workflowCallback) return
 
@@ -656,9 +658,7 @@ export function discordRoutes(options: DiscordRouteOptions): Router {
       ownerId,
       assistant: { ...assistant, ownerUserId: ownerId },
       isIdentified,
-      channelType: 'discord',
-      channelId,
-      channelIntegrationId: params.integrationId,
+      ...address,
       // A room hydrates once from the channel's recent history (D16).
       readProviderHistory: async () => formatProviderHistory({
         transportLabel: 'Discord channel',
@@ -672,7 +672,6 @@ export function discordRoutes(options: DiscordRouteOptions): Router {
       userContentBlocks,
       // Raw paste for the large-paste intercept (Discord has no prefix wrapper).
       rawUserText: incoming.text ?? '',
-      isGroupChat: incoming.isGroupChat,
       replyToMessageId: incoming.replyToMessageId ?? null,
       incomingChannelMessageId: incoming.messageId ?? null,
       archiveIncoming: incoming,

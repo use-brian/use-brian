@@ -174,6 +174,8 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
   expect(current.responses).toEqual(['Fictional admitted channel response'])
   expect((await current.f.pool.query('SELECT visibility,cap FROM conversation_envelopes WHERE session_id=$1',[current.sessionRef.id])).rows)
    .toEqual([{visibility:'private_by_kind',cap:'internal'}])
+  expect((await current.f.pool.query("SELECT sensitivity FROM session_messages WHERE session_id=$1 AND role='user'",[current.sessionRef.id])).rows)
+   .toEqual([{sensitivity:'internal'}])
  })
  async function linkFeishuMember(f: Awaited<ReturnType<typeof persistentContextFixture>>, actor: string) {
   const {pool,workspaceId,assistantId}=f
@@ -183,8 +185,8 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
   const sender=`ou_${randomUUID()}`
   const link=(await pool.query(`INSERT INTO linked_identities(user_id,provider,provider_id) VALUES($1,'feishu',$2)
    RETURNING id,extract(epoch FROM linked_at)::text AS generation`,[actor,sender])).rows[0]
-  return { actorChannelId: sender, channelIntegrationId: integration, linkedFeishuAccountId: link.id,
-   linkedFeishuAccountGeneration: link.generation, linkedFeishuAccountAssistantId: null, credentialCurrent: async () => true }
+  return { actorChannelId: sender, channelIntegrationId: integration, credentialCurrent: async () => true,
+   dmPrincipal: { accountLinkId: link.id, linkedAtGeneration: link.generation, linkedAssistantId: null, providerUserId: sender, integrationId: integration } }
  }
  it.each(['member','owner','admin'] as const)('delivers a linked Feishu %s reply at the lower of the department and bot clearances',async role=>{
   fixture=await persistentContextFixture()

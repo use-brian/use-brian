@@ -168,8 +168,9 @@ import {
   publishRoomTurnActivity,
   publishTurnCompleted,
 } from '../session-live-publisher.js'
+import { openChannelSession, type ChannelAddress } from './channel-session.js'
 import {
-  findOrCreateSession, addSessionMessage, readSessionMessageScopeSource, setSessionMessageChannelId, type Session,
+  addSessionMessage, readSessionMessageScopeSource, setSessionMessageChannelId, type Session,
   getSessionMessages, getPreferredChannel,
   coalesceConsecutiveUserMessages,
   markDowngradeNoticeSent, clearDowngradeNotice,
@@ -458,7 +459,7 @@ export type ChannelHooks = {
 
 // ── Pipeline params ──────────────────────────────────────────────
 
-export type ChannelPipelineParams = AdmittedChannelMessage & {
+export type ChannelPipelineParams = AdmittedChannelMessage & ChannelAddress & {
   recording?: RecordingAdmission
   /** Newly admitted shared provider context; recorder/Brain consent stays separate. */
   conversationContext?: Session
@@ -541,10 +542,6 @@ export type ChannelPipelineParams = AdmittedChannelMessage & {
    * See scoped-context.md -> "Personal context in approved groups".
    */
   senderLinkedIdentity?: boolean
-  /** Original explicit Feishu account link, captured by the authenticated adapter. */
-  linkedFeishuAccountId?: string
-  linkedFeishuAccountGeneration?: string
-  linkedFeishuAccountAssistantId?: string | null
   /**
    * Explicit owner opt-in for an external guest to use the connected tools
    * enabled for this assistant. Does not relax memory, workspace-file, skill,
@@ -582,16 +579,6 @@ export type ChannelPipelineParams = AdmittedChannelMessage & {
   conversationalAnswer?: boolean
   workflowCallback?: { data: string; messageId: string }
   questionStore?: ChannelQuestionStore
-  channelType: 'whatsapp' | 'telegram' | 'slack' | 'discord' | 'email' | 'msteams' | 'wechat' | 'custom' | 'feishu'
-  /** Physical provider destination used for delivery and connector actions. */
-  channelId: string
-  /**
-   * Conversation id used for session-scoped storage/state when narrower than
-   * the provider destination. Threaded Slack and Feishu pass
-   * `<channelId>:thread:<threadRoot>` while delivery keeps the bare channel id.
-   * Defaults to `channelId` for channels without thread-scoped sessions.
-   */
-  sessionChannelId?: string
   /**
    * The acting user's channel-native id captured from the inbound webhook —
    * WhatsApp phone, Telegram `@handle`, Slack user id, or Feishu/Lark open id. Forwarded to
@@ -647,8 +634,6 @@ export type ChannelPipelineParams = AdmittedChannelMessage & {
    * use-brian/packages/api/src/files/paste-promotion.ts.
    */
   rawUserText?: string
-  /** Whether this is a group chat (affects context assembly). */
-  isGroupChat: boolean
   /**
    * Channel-native ID of the message the user is replying to, if any.
    * Telegram passes `reply_to_message.message_id`; Slack passes
@@ -683,8 +668,6 @@ export type ChannelPipelineParams = AdmittedChannelMessage & {
   archiveInboundAlreadyPersisted?: boolean
   /** Exact connector backing this route, when known. */
   archiveConnectorInstanceId?: string | null
-  /** Exact active channel integration used by this inbound conversation. */
-  channelIntegrationId?: string
   /** Store used to revalidate the integration's external audience binding. */
   channelIntegrationStore?: ChannelIntegrationStore
   /**
@@ -1341,22 +1324,9 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     }
   }
   // ── Session ──
-  const linkedFeishu = channelType === 'feishu' && !isGroupChat && isIdentified && assistant.workspaceId
-    && params.linkedFeishuAccountId && params.linkedFeishuAccountGeneration && params.linkedFeishuAccountAssistantId !== undefined
-    && actorChannelId && params.channelIntegrationId
-    ? { accountLinkId: params.linkedFeishuAccountId, linkedAtGeneration: params.linkedFeishuAccountGeneration,
-      linkedAssistantId: params.linkedFeishuAccountAssistantId, providerUserId: actorChannelId, integrationId: params.channelIntegrationId }
-    : undefined
   let session: Session
   try {
-    const address = { assistantId: assistant.id, userId, channelType, channelId: sessionChannelId,
-      ...(isGroupChat ? { providerGroup: true } : {}) }
-    if (linkedFeishu && params.credentialCurrent && !await params.credentialCurrent()) {
-      throw new ContextNotAvailableError('workspace', 'not_a_member')
-    }
-    session = room ?? (linkedFeishu
-      ? await findOrCreateSession({ ...address, workspaceId: assistant.workspaceId }, linkedFeishu)
-      : await findOrCreateSession(address))
+    session = room ?? await openChannelSession(params)
   } catch (err) {
     if (!(err instanceof ContextNotAvailableError)) throw err
     return refuseUnavailableContext(err)

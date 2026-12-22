@@ -68,6 +68,7 @@ import { ChannelReplyWithheldError, processChannelMessage, type ChannelDeliveryA
 import { AuthorityChangedError } from '../context-scope/authority-lease.js'
 import { channelUserErrorText } from './_channel-error-text.js'
 import { cacheInboundImageTag } from './channel-file-cache.js'
+import { channelAddress } from './channel-session.js'
 import { archiveMediaRef, type ChatArchiveLiveMedia, type ChatArchiveMediaKind } from '../chat-archive/live-media.js'
 import { resolveChatArchiveInstanceId } from '../chat-archive/live-writer.js'
 import type { DeferredConfirmationStore } from '../db/deferred-confirmation-store.js'
@@ -1074,6 +1075,9 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
     connectorInstanceId: string | null
   }): Promise<void> {
     const { incoming, replyTarget, assistant, ownerId, channelUserId, isIdentified, sessionChannelId, connectorAuthority, routing, connectorInstanceId } = params
+    const address = channelAddress('feishu', incoming, {
+      channelIntegrationId: params.integrationId, sessionChannelId, link: params.claimedLink,
+    })
     const userContentBlocks: ContentBlock[] = []
     let voiceTranscriptionUsage:
       | { usage: TokenUsage | null; model: string; audioSeconds?: number }
@@ -1139,15 +1143,8 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
           const tag = options.fileStore
             ? await cacheInboundImageTag({
                 fileStore: options.fileStore,
-                channelType: 'feishu',
-                // The session's own channel_id: a topic reply keys its session
-                // on the thread scope, not the chat (unified-sessions §4.6).
-                channelId: sessionChannelId,
-                isGroupChat: incoming.isGroupChat,
-                linkedFeishu: !incoming.isGroupChat && params.claimedLink?.linkedAtGeneration ? {
-                  accountLinkId: params.claimedLink.id, linkedAtGeneration: params.claimedLink.linkedAtGeneration,
-                  linkedAssistantId: params.claimedLink.assistantId, providerUserId: incoming.userId, integrationId: params.integrationId,
-                } : undefined,
+                ...address,
+                credentialCurrent: params.credentialCurrent,
                 userId: channelUserId,
                 assistant,
                 file: { buffer, mime, fileName: file.name },
@@ -1415,23 +1412,16 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       ownerId,
       assistant: { ...assistant, ownerUserId: ownerId },
       isIdentified,
-      linkedFeishuAccountId: params.claimedLink?.id,
-      linkedFeishuAccountGeneration: params.claimedLink?.linkedAtGeneration,
-      linkedFeishuAccountAssistantId: params.claimedLink?.assistantId,
-      senderLinkedIdentity: !incoming.isGroupChat && Boolean(params.claimedLink),
+      ...address,
+      senderLinkedIdentity: !!address.dmPrincipal,
       credentialCurrent: params.credentialCurrent,
-      channelType: 'feishu',
-      channelId: incoming.channelId,
-      channelIntegrationId: params.integrationId,
       channelIntegrationStore: options.integrationStore,
-      sessionChannelId,
       connectorAuthority,
       actorChannelId: incoming.userId,
       actorDisplayName: incoming.senderDisplay,
       messageText: incoming.text || '[Feishu attachment]',
       userContentBlocks,
       rawUserText: incoming.text,
-      isGroupChat: incoming.isGroupChat,
       ...params.replyContext,
       incomingChannelMessageId: incoming.messageId ?? null,
       voiceTranscriptionUsage,

@@ -29,7 +29,7 @@ import {
 } from '@use-brian/agent-runtime/security/source-evidence.js'
 import { getPool, getAppPool, applyRLSGucs, query } from './client.js'
 import { readCurrentScopeSources, recordDerivedResource, validateDerivedMemoryInputs, validateDerivedWriteInputs } from './derived-scope-store.js'
-import { admitAnchoredSession, admitLinkedFeishuSession, admitSessionCreate, admitPersonalWebSession, type LinkedFeishuSessionPrincipal, type PersonalWebSessionPrincipal } from '../workspace-access/session-create-admission.js'
+import { admitAnchoredSession, admitLinkedChannelSession, admitSessionCreate, admitPersonalWebSession, type LinkedChannelPrincipal, type PersonalWebSessionPrincipal } from '../workspace-access/session-create-admission.js'
 import { notifyWorkspaceChange } from '../brain-stream/notify.js'
 
 /**
@@ -362,7 +362,7 @@ type CreateSessionParams = {
   workspaceId?: string | null
   /**
    * Admitted clearance for shared sessions or an additional limit for a
-   * connector DM (e.g. a linked Feishu home department). Fixed at insert.
+   * connector DM. Fixed at insert.
    */
   effectiveClearance?: string | null
   /** Context is fixed on insert; the first message locks it in the database. */
@@ -407,12 +407,19 @@ export async function findOrCreateWorkspaceMcpSession(scope: Omit<CreateSessionP
   finally { client.release() }
 }
 
-export async function findOrCreateSession(params: CreateSessionParams, linkedFeishu?: LinkedFeishuSessionPrincipal): Promise<Session> {
-  if (!linkedFeishu) return findOrCreateSessionInternal(params, false)
+function isConnectorDm(params: CreateSessionParams) {
+  const kind = classifySession({ ...params, anchorKind: params.anchorKind ?? null }, { providerGroup: params.providerGroup })
+  return kind.audience === 'personal' && kind.lane === 'conversation' && kind.anchor.kind === 'none'
+    && isExternalTransport(kind.transport)
+}
+
+export async function findOrCreateSession(params: CreateSessionParams, principal?: LinkedChannelPrincipal): Promise<Session> {
+  if (!principal) return findOrCreateSessionInternal(params, false)
+  if (!isConnectorDm(params)) throw new Error('A linked channel principal requires a direct conversation')
   const client = await getPool().connect()
   try {
     await client.query('BEGIN')
-    const admitted = await admitLinkedFeishuSession(client, params, linkedFeishu)
+    const admitted = await admitLinkedChannelSession(client, params, principal)
     const session = await insertSession({ ...admitted, visibility: 'personal' }, (sql, values) => client.query(sql, values))
     await client.query('COMMIT')
     return session
@@ -503,7 +510,7 @@ function sessionIdentity(params: CreateSessionParams) {
 const MEMBER_DM_CLEARANCE_SQL = `(
   SELECT limit_tier FROM workspace_members m JOIN workspaces w ON w.id=m.workspace_id
   CROSS JOIN LATERAL (VALUES
-    (m.clearance), (a.clearance), ($9::text),
+    (CASE WHEN m.role IN ('owner','admin') THEN 'confidential' ELSE m.clearance END), (a.clearance), ($9::text),
     (CASE WHEN w.department_read_v2 AND g.id IS NOT NULL THEN department_clearance_in('user',m.user_id,g.id) END),
     (CASE WHEN w.department_read_v2 AND g.id IS NOT NULL THEN department_clearance_in('assistant',a.id,g.id) END)
   ) AS limits(limit_tier)
@@ -517,9 +524,6 @@ async function insertSession(params: CreateSessionParams, execute: typeof query,
   const appOrigin = params.appOrigin ?? null
   const visibility = params.visibility ?? 'personal'
   const workspaceId = params.workspaceId ?? null
-  const kind = classifySession({ ...params, visibility, anchorKind: params.anchorKind ?? null }, { providerGroup: params.providerGroup })
-  const direct = kind.audience === 'personal' && kind.lane === 'conversation' && kind.anchor.kind === 'none'
-    && isExternalTransport(kind.transport)
   const effectiveClearance = params.effectiveClearance ?? null
   const inheritAssistantGroup = params.contextGroupId === undefined
   const inheritAssistantProject = params.contextProjectId === undefined
@@ -546,7 +550,7 @@ async function insertSession(params: CreateSessionParams, execute: typeof query,
        context_project_id, context_compartments, anchor_kind, anchor_ref
      )
      SELECT $1, $2, $3, $4, $5, $6, $7,
-            COALESCE($8::uuid, a.workspace_id), ${direct ? MEMBER_DM_CLEARANCE_SQL : '$9'},
+            COALESCE($8::uuid, a.workspace_id), ${isConnectorDm(params) ? MEMBER_DM_CLEARANCE_SQL : '$9'},
             selected.context_group_id, selected.context_project_id,
             CASE
               WHEN $12::text[] IS NOT NULL THEN $12::text[]

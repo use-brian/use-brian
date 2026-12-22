@@ -186,7 +186,8 @@ describe('ordinary shared session admission (real PostgreSQL)', () => {
   })
   it('caps new member DMs across providers without changing group or existing sessions', async () => {
     const f = await fixture('departments')
-    await pool.query("UPDATE workspace_members SET clearance='confidential' WHERE workspace_id=$1 AND user_id=$2", [f.w, f.owner])
+    // Operator clearance comes from the role, even for an older member row.
+    await pool.query("UPDATE workspace_members SET clearance='internal' WHERE workspace_id=$1 AND user_id=$2", [f.w, f.owner])
     const create = (channelType: string, userId = f.owner, channelId: string = randomUUID(), providerGroup = false) =>
       findOrCreateSession({ assistantId: f.assistant, userId, channelType, channelId, providerGroup })
     const envelope = async (id: string) => (await pool.query('SELECT visibility,cap FROM conversation_envelopes WHERE session_id=$1', [id])).rows[0]
@@ -203,7 +204,7 @@ describe('ordinary shared session admission (real PostgreSQL)', () => {
     expect(await envelope((await create('whatsapp')).id)).toMatchObject({ cap: 'public' })
   })
 
-  it('[COMP:api/context-scope-resolver] binds new linked Feishu DMs to the member home under current authority', async () => {
+  it.each(['feishu', 'slack', 'telegram', 'whatsapp'] as const)('[COMP:api/context-scope-resolver] binds only new verified %s DMs to the member home', async channelType => {
     const f = await fixture('departments')
     await pool.query('UPDATE workspaces SET department_read_v2=true WHERE id=$1', [f.w])
     await pool.query('UPDATE assistants SET default_workspace_group_id=$2 WHERE id=$1', [f.assistant, f.other.id])
@@ -211,15 +212,15 @@ describe('ordinary shared session admission (real PostgreSQL)', () => {
       await pool.query(`INSERT INTO department_edges(workspace_id,department_id,principal_kind,assistant_id,clearance,origin)
         VALUES($1,$2,'assistant',$3,'internal','store') ON CONFLICT DO NOTHING`, [f.w, department.id, f.assistant])
     }
-    const channel = (await pool.query("INSERT INTO channels(workspace_id,channel_type,display_name) VALUES($1,'feishu','Fictional channel') RETURNING id", [f.w])).rows[0].id
-    const integrationId = (await pool.query("INSERT INTO channel_integrations(channel_id,channel_type,credentials) VALUES($1,'feishu',decode('00','hex')) RETURNING id", [channel])).rows[0].id
+    const channel = (await pool.query("INSERT INTO channels(workspace_id,channel_type,display_name) VALUES($1,$2,'Fictional channel') RETURNING id", [f.w, channelType])).rows[0].id
+    const integrationId = (await pool.query("INSERT INTO channel_integrations(channel_id,channel_type,credentials) VALUES($1,$2,decode('00','hex')) RETURNING id", [channel, channelType])).rows[0].id
     await pool.query('INSERT INTO channel_assistants(channel_id,assistant_id) VALUES($1,$2)', [channel, f.assistant])
     const providerUserId = `ou_${randomUUID()}`
     const identity = (await pool.query(`INSERT INTO linked_identities(user_id,provider,provider_id,linked_at)
-      VALUES($1,'feishu',$2,'2026-01-01T00:00:00.000001Z') RETURNING id,extract(epoch FROM linked_at)::text AS generation`, [f.member, providerUserId])).rows[0]
-    await pool.query("INSERT INTO channel_routes(assistant_id,provider,provider_id) VALUES($1,'feishu',$2)", [f.assistant, providerUserId])
+      VALUES($1,$3,$2,'2026-01-01T00:00:00.000001Z') RETURNING id,extract(epoch FROM linked_at)::text AS generation`, [f.member, providerUserId, channelType])).rows[0]
+    await pool.query('INSERT INTO channel_routes(assistant_id,provider,provider_id) VALUES($1,$3,$2)', [f.assistant, providerUserId, channelType])
     const link = { accountLinkId: identity.id, linkedAtGeneration: identity.generation, linkedAssistantId: f.assistant, providerUserId, integrationId }
-    const address = { assistantId: f.assistant, userId: f.member, workspaceId: f.w, channelType: 'feishu' }
+    const address = { assistantId: f.assistant, userId: f.member, workspaceId: f.w, channelType }
     const start = (topic: string) => findOrCreateSession({ ...address, channelId: `oc_fixture:thread:om_${topic}` }, link)
     const owner = await pool.connect()
     const setHome = async (id: string | null) => {
@@ -235,6 +236,11 @@ describe('ordinary shared session admission (real PostgreSQL)', () => {
       await setHome(f.common.id)
       expect(await findOrCreateSession({ ...address, channelId: 'oc_fixture:thread:om_no_explicit_link' }))
         .toMatchObject({ contextGroupId: f.other.id })
+      await expect(findOrCreateSession({ ...address, channelId: 'group', providerGroup: true }, link)).rejects.toThrow()
+      await expect(findOrCreateSession({ ...address, channelId: 'wrong-account' }, { ...link, providerUserId: 'other' }))
+        .rejects.toMatchObject({ code: 'context_not_available' })
+      const restricted = await findOrCreateSession({ ...address, channelId: 'restricted', effectiveClearance: 'public' }, link)
+      expect(restricted).toMatchObject({ contextGroupId: f.common.id, effectiveClearance: 'public' })
       const selected = await start('selected')
       expect(selected).toMatchObject({ visibility: 'personal', contextGroupId: f.common.id,
         contextCompartments: [f.common.key], effectiveClearance: 'internal' })
@@ -245,6 +251,9 @@ describe('ordinary shared session admission (real PostgreSQL)', () => {
       expect(await start('selected')).toMatchObject({ id: selected.id, contextGroupId: f.common.id })
       await setHome(null)
       expect(await start('later')).toMatchObject({ contextGroupId: f.other.id })
+      await pool.query('UPDATE assistants SET blocked_user_ids=ARRAY[$2::uuid] WHERE id=$1', [f.assistant, f.member])
+      await expect(start('selected')).rejects.toMatchObject({ code: 'context_not_available' })
+      await pool.query("UPDATE assistants SET blocked_user_ids='{}' WHERE id=$1", [f.assistant])
       await pool.query('DELETE FROM channel_assistants WHERE channel_id=$1', [channel])
       await expect(start('rerouted')).rejects.toMatchObject({ code: 'context_not_available' })
       await pool.query('INSERT INTO channel_assistants(channel_id,assistant_id) VALUES($1,$2)', [channel, f.assistant])

@@ -86,6 +86,7 @@ import { processChannelMessage } from './channel-pipeline.js'
 import { channelConfirmations, confirmationMessage, type ChannelInteractionScope } from './channel-interactions.js'
 import { channelUserErrorText } from './_channel-error-text.js'
 import { cacheInboundImageTag } from './channel-file-cache.js'
+import { channelAddress } from './channel-session.js'
 import { billingPartyForAssistant } from '../billing-party.js'
 import type { ChatArchiveLiveMedia } from '../chat-archive/live-media.js'
 import { archiveMediaRef, mediaByteLimit, type ChatArchiveMediaKind } from '../chat-archive/live-media.js'
@@ -960,6 +961,7 @@ export function customChannelBridgeRoutes(options: CustomChannelBridgeRouteOptio
   }): Promise<void> {
     const { adapter, incoming, bridgeMessage, assistant, channelUserId, ownerId, isIdentified, routing, channelId } = params
     const peerId = incoming.channelId
+    const address = channelAddress('custom', incoming, { channelIntegrationId: params.integrationId })
 
     // ── Content blocks (text + media) — same shapes as routes/wechat.ts ──
     const userContentBlocks: ContentBlock[] = []
@@ -1048,9 +1050,7 @@ export function customChannelBridgeRoutes(options: CustomChannelBridgeRouteOptio
           const tag = options.fileStore
             ? await cacheInboundImageTag({
                 fileStore: options.fileStore,
-                channelType: 'custom',
-                channelId: peerId,
-                isGroupChat: incoming.isGroupChat,
+                ...address,
                 userId: channelUserId,
                 assistant,
                 file: { buffer: bytes, mime: item.mime, fileName: item.name },
@@ -1177,15 +1177,12 @@ export function customChannelBridgeRoutes(options: CustomChannelBridgeRouteOptio
       ownerId,
       assistant: { ...assistant, ownerUserId: ownerId },
       isIdentified,
-      channelType: 'custom',
-      channelId: peerId,
-      channelIntegrationId: params.integrationId,
+      ...address,
       channelIntegrationStore: options.integrationStore,
       actorChannelId: bridgeMessage.senderId,
       messageText: incoming.text,
       userContentBlocks,
       rawUserText: incoming.text ?? '',
-      isGroupChat: Boolean(incoming.isGroupChat),
       replyToMessageId: incoming.replyToMessageId ?? null,
       incomingChannelMessageId: incoming.messageId ?? null,
       archiveIncoming: incoming,

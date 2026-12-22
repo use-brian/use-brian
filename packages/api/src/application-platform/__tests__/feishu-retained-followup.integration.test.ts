@@ -71,7 +71,7 @@ describe.sequential('[COMP:api/application-persistence] Feishu reply to a retain
       await processChannelMessage({ userId: f.ownerId, ownerId: f.ownerId, assistant, isIdentified: true,
         channelType: 'feishu', channelId: chat, sessionChannelId: threadChannelId, isGroupChat: false,
         senderUserId: f.ownerId, senderLinkedIdentity: true, actorChannelId: sender, channelIntegrationId: integration,
-        linkedFeishuAccountId: link.id, linkedFeishuAccountGeneration: link.generation, linkedFeishuAccountAssistantId: f.assistantId,
+        dmPrincipal: { accountLinkId: link.id, linkedAtGeneration: link.generation, linkedAssistantId: f.assistantId, providerUserId: sender, integrationId: integration },
         credentialCurrent: async () => true, replyToMessageId: root, incomingChannelMessageId: 'om_followup',
         messageText: prompt, userContentBlocks: [{ type: 'text', text: prompt }], abortController: new AbortController(),
         provider, modelAlias: undefined, systemPrompt: 'Fictional private channel.', tools: new Map(),

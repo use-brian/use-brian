@@ -1108,7 +1108,7 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     const turn = mocks.processChannelMessage.mock.calls[0][0] as { sessionChannelId: string }
     expect(mocks.cacheInboundImageTag).toHaveBeenCalledWith(expect.objectContaining({
       channelType: 'feishu',
-      channelId: turn.sessionChannelId,
+      channelId: 'oc_chat', sessionChannelId: turn.sessionChannelId,
     }))
     expect(turn.sessionChannelId).toBe('oc_chat:thread:om_root')
   })
@@ -1411,7 +1411,7 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     expect(mocks.processChannelMessage).toHaveBeenCalledWith(expect.objectContaining({
       userId: 'linked-user-1',
       assistant: expect.objectContaining({ id: ASSISTANT_ID }),
-      linkedFeishuAccountAssistantId: linkAssistantId,
+      dmPrincipal: expect.objectContaining({ linkedAssistantId: linkAssistantId }),
     }))
     expect(mocks.api.getUserProfile).not.toHaveBeenCalled()
   })
@@ -1447,12 +1447,12 @@ describe('[COMP:api/feishu-route] bridge route', () => {
       userId: 'linked-user-1',
       isIdentified: true,
       senderLinkedIdentity: chatType === 'p2p',
-      linkedFeishuAccountGeneration: original.linkedAtGeneration,
-      linkedFeishuAccountAssistantId: original.assistantId,
-      linkedFeishuAccountId: original.id,
+      ...(chatType === 'p2p' ? { dmPrincipal: expect.objectContaining({ linkedAtGeneration: original.linkedAtGeneration,
+        linkedAssistantId: original.assistantId, accountLinkId: original.id, providerUserId: 'ou_sender' }) } : {}),
       actorDisplayName: 'Sender',
     }))
-    const { credentialCurrent } = mocks.processChannelMessage.mock.calls[0][0]
+    const { credentialCurrent, dmPrincipal } = mocks.processChannelMessage.mock.calls[0][0]
+    if (chatType === 'group') expect(dmPrincipal).toBeUndefined()
     expect(await credentialCurrent()).toBe(true)
     mocks.feishuAssistantAllowed.mockResolvedValueOnce(false)
     expect(await credentialCurrent()).toBe(false)
@@ -1482,7 +1482,7 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     expect(mocks.api.getUserProfile).toHaveBeenCalledExactlyOnceWith('ou_sender')
     expect(mocks.processChannelMessage).toHaveBeenCalledWith(expect.objectContaining({
       userId: email ? 'current-user' : 'anonymous-shadow', isIdentified: email !== null, actorDisplayName: 'Current Name',
-      senderLinkedIdentity: false, linkedFeishuAccountId: undefined, credentialCurrent: expect.any(Function),
+      senderLinkedIdentity: false, credentialCurrent: expect.any(Function),
     }))
   })
 
