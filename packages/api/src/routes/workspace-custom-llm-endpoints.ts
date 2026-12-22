@@ -19,7 +19,6 @@ import {
   type CustomLlmConnectionInput,
   type CustomLlmNetworkPolicy,
 } from '../custom-llm-runtime.js'
-import { validWorkspaceCredential } from '../qwen-plan-credentials.js'
 import { isSelfHostedOssEnv } from './local-session.js'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -63,12 +62,7 @@ function serializeEndpoint(endpoint: WorkspaceCustomLlmEndpoint) {
 export function workspaceCustomLlmEndpointsRoutes(opts: Options): Router {
   const router = Router({ mergeParams: true })
   const networkPolicy = opts.networkPolicy ?? (isSelfHostedOssEnv() ? 'private-network' : 'public-only')
-  const probe = (input: CustomLlmConnectionInput) => {
-    if (!validWorkspaceCredential(input.baseUrl, input.apiKey)) {
-      throw new CustomLlmProbeError('endpoint_auth_failed', 'Invalid credential for this endpoint', 400)
-    }
-    return opts.probe ? opts.probe(input) : probeCustomLlmEndpoint(input, { networkPolicy })
-  }
+  const probe = opts.probe ?? ((input: CustomLlmConnectionInput) => probeCustomLlmEndpoint(input, { networkPolicy }))
 
   async function gate(req: Request, res: Response): Promise<string | null> {
     const userId = req.userId

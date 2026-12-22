@@ -135,20 +135,20 @@ describe('[COMP:api/custom-llm-endpoints] custom endpoint route', () => {
   })
 
   it.each([
-    ['https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 400],
-    ['https://dashscope-intl.aliyuncs.com/compatible-mode/v1', 400],
-    ['https://coding-intl.dashscope.aliyuncs.com.example/v1', 400],
-    ['http://coding-intl.dashscope.aliyuncs.com/v1', 400],
-    ['https://coding-intl.dashscope.aliyuncs.com/v1/', 201],
-    ['https://coding.dashscope.aliyuncs.com/v1', 201],
-  ] as const)('checks subscription key destination before probing %s', async (baseUrl, status) => {
+    'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    'https://gateway.example/v1',
+    'https://coding-intl.dashscope.aliyuncs.com/v1',
+    'https://coding.dashscope.aliyuncs.com/v1',
+  ])('accepts a subscription-prefixed key after successful verification at %s', async baseUrl => {
     const { app, probe, endpointStore } = setup()
     const apiKey = 'sk-sp-fictional'
     const response = await request(app).post(`/api/workspaces/${workspaceId}/custom-llm-endpoints`)
       .send({ name: 'Gateway', baseUrl, apiKey, modelId: 'example', contextWindow: 32768, maxOutputTokens: 4096 })
-      .expect(status)
-    expect(probe).toHaveBeenCalledTimes(status === 201 ? 1 : 0)
-    expect(endpointStore.create).toHaveBeenCalledTimes(status === 201 ? 1 : 0)
+      .expect(201)
+    expect(probe).toHaveBeenCalledWith({ baseUrl, apiKey, modelId: 'example' })
+    expect(endpointStore.create).toHaveBeenCalledWith(expect.objectContaining({
+      input: expect.objectContaining({ baseUrl, apiKey }),
+    }))
     expect(response.text).not.toContain(apiKey)
   })
 
@@ -171,7 +171,7 @@ describe('[COMP:api/custom-llm-endpoints] custom endpoint route', () => {
     expect(res.body.endpoint.profiles[0].selector).toBe(`custom:${endpointId}`)
   })
 
-  it('refuses misplaced stored keys before adding or reverifying a profile', async () => {
+  it('uses the stored subscription-prefixed key to add and reverify profiles', async () => {
     const { app, endpointStore, probe } = setup()
     const apiKey = 'sk-sp-fictional'
     const path = `/api/workspaces/${workspaceId}/custom-llm-endpoints/${endpointId}/profiles`
@@ -179,11 +179,12 @@ describe('[COMP:api/custom-llm-endpoints] custom endpoint route', () => {
     vi.mocked(endpointStore.getEndpointRuntimeSystem).mockResolvedValueOnce({ ...endpoint, apiKey })
     vi.mocked(endpointStore.getRuntimeSystem).mockResolvedValueOnce({ ...profile, endpointId, baseUrl: endpoint.baseUrl,
       endpointName: endpoint.name, apiKey, fallbackToDefaultOnFailure: false })
-    for (const req of [request(app).post(path), request(app).patch(`${path}/${profileId}`)]) {
-      const res = await req.send(body).expect(400)
-      expect(res.text).not.toContain(apiKey)
-    }
-    expect(probe).not.toHaveBeenCalled()
+    const created = await request(app).post(path).send(body).expect(201)
+    const updated = await request(app).patch(`${path}/${profileId}`).send(body).expect(200)
+    expect(created.text).not.toContain(apiKey)
+    expect(updated.text).not.toContain(apiKey)
+    expect(probe).toHaveBeenCalledTimes(2)
+    expect(probe).toHaveBeenCalledWith({ apiKey, baseUrl: endpoint.baseUrl, modelId: body.modelId })
   })
 
   it('creates another verified model profile without resending connection auth', async () => {

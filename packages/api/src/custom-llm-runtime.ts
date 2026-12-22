@@ -14,7 +14,7 @@ import {
 } from '@use-brian/agent-runtime/providers/wrap-endpoint-fallback.js'
 import { wrapProvider } from '@use-brian/agent-runtime/providers/wrappers.js'
 import { canRouteManagedModel, registryRow, type ChatTierKey } from '@use-brian/shared/model-registry'
-import { isSubscriptionKey, validWorkspaceCredential } from './qwen-plan-credentials.js'
+import { isSubscriptionKey } from './qwen-plan-credentials.js'
 import { deploymentCapabilities } from './edition.js'
 import { TOKEN_PLAN_PREFIX, tokenPlanModel } from './aliyun-token-plan.js'
 import type {
@@ -110,10 +110,8 @@ function providerFor(
   fetchFn: typeof fetch = fetch,
   supportsVision = false,
 ): LLMProvider {
-  if (!validWorkspaceCredential(profile.baseUrl, profile.apiKey)) {
-    throw new CustomLlmProbeError('endpoint_auth_failed', 'Invalid credential for this endpoint')
-  }
   const recordedModel = customLlmAlias(profile.profileId)
+  // The prefix only affects secret handling, not which custom URL or model can be used.
   const subscription = isSubscriptionKey(profile.apiKey)
   const usageCompatibleFetch: typeof fetch = async (input, init) => {
     if (subscription) init = { ...init, redirect: 'error' }
@@ -288,7 +286,6 @@ export async function probeCustomLlmVision(
   let baseUrl: string
   try {
     baseUrl = normalizeCustomLlmBaseUrl(input.baseUrl, networkPolicy)
-    if (!validWorkspaceCredential(baseUrl, input.apiKey)) return false
   } catch {
     return false
   }
@@ -640,9 +637,8 @@ export function createWorkspaceCustomLlmResolver(
     }
     const quotaFallback = target && target.workspaceId === workspaceId &&
       target.id === selectedProfile.quotaFallbackProfileId && target.endpointId !== selectedProfile.endpointId &&
-      target.supportsTools && target.verifiedAt && validWorkspaceCredential(target.baseUrl, target.apiKey) &&
+      target.supportsTools && target.verifiedAt &&
       !!target.apiKey?.trim() && !!selectedProfile.apiKey?.trim() && target.apiKey.trim() !== selectedProfile.apiKey.trim() &&
-      !isSubscriptionKey(target.apiKey) &&
       target.modelId === selectedProfile.modelId && (!selectedProfile.supportsVision || target.supportsVision)
       ? buildProfileProvider(target) : undefined
     const fallbackState: CustomLlmFallbackState = {
