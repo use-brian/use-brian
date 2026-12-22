@@ -65,7 +65,7 @@ import { committedTurnCompletion, type BufferedWebPublication } from '../db/conv
 import { ConversationHistoryUnavailableError } from '../db/conversation-store.js'
 import { deliveryFailureAnalytics, isContextVerificationReadFailure, type ContextVerificationUnavailableError } from '../context-scope/delivery-failure.js'
 import { sanitizeDeliveryText } from '@use-brian/shared'
-import type { ProviderAvailability } from '@use-brian/shared/model-registry'
+import { isPersonalPlan, type ProviderAvailability } from '@use-brian/shared/model-registry'
 import type { ResolvedWorkspaceCustomLlm } from '../custom-llm-runtime.js'
 import { ensureServableModel } from '../model-resolution.js'
 import { admitModelSourceEvidence } from '../application-platform/model-source-authority.js'
@@ -468,6 +468,7 @@ class AssistantTurnOwner {
   checkpointModelSelection() {
     const model = this.preparedMainModel
     if (!model) throw new Error('A checkpoint requires a prepared main model.')
+    if (isPersonalPlan(model.model)) throw new Error('Personal subscription turns cannot be resumed.')
     return { selectedTier: model.logicalTier, selectedCustomModel: model.customLlm?.selector,
       selectedLegacyByo: model.usedLegacyByoKey }
   }
@@ -803,6 +804,7 @@ class AssistantTurnOwner {
               // a model promotion can yield to another task.
               const assemble = preparation.captureRun(frame, model, this.retainedPreparationAccumulator)
               const readers = frame.context?.requestTools && preparation.captureWorkerReaders(frame.context.requestTools)
+              if (frame.mainModel && isPersonalPlan(model.model)) throw new Error('Personal subscription turns cannot switch models.')
               const nextModel = frame.mainModel ? await preparation.main(structuredClone(frame.mainModel)) : model
               if (nextModel.refusal || nextModel.imageRoute === 'refuse') throw new Error('The discovered turn model is unavailable.')
               const run = await assemble()
@@ -1086,6 +1088,7 @@ class AssistantTurnOwner {
     const { reason, pendingAssistantTurns, userText, channelType, authorizeDestination, permissionContext, recordUsage } = request
     const signal = this.params.abortController.signal
     const model = this.preparedBackgroundModel, modelId = model?.model, context = this.recoveryContext
+    if (isPersonalPlan(this.preparedMainModel?.model)) return Promise.resolve(null)
     if (this.closed || this.abortKind || this.recoveryMessage || !model || !modelId || !context
       || (this.sinkKind !== 'sse' && this.sinkKind !== 'adapter')) return Promise.resolve(null)
     if (reason === 'empty') {

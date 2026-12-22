@@ -14,7 +14,9 @@ import {
 } from '@use-brian/agent-runtime/providers/wrap-endpoint-fallback.js'
 import { wrapProvider } from '@use-brian/agent-runtime/providers/wrappers.js'
 import { canRouteManagedModel, registryRow, type ChatTierKey } from '@use-brian/shared/model-registry'
+import { isSubscriptionKey, validWorkspaceCredential } from './qwen-plan-credentials.js'
 import { deploymentCapabilities } from './edition.js'
+import { TOKEN_PLAN_PREFIX, tokenPlanModel } from './aliyun-token-plan.js'
 import type {
   WorkspaceCustomLlmProfileRuntime,
   WorkspaceCustomLlmEndpointStore,
@@ -78,6 +80,8 @@ export type CustomLlmProbeErrorCode =
   | 'endpoint_public_address_required'
   | 'endpoint_unreachable'
   | 'endpoint_auth_failed'
+  | 'endpoint_access_denied'
+  | 'endpoint_limited'
   | 'endpoint_model_missing'
   | 'endpoint_tools_unsupported'
   | 'endpoint_invalid_response'
@@ -106,8 +110,13 @@ function providerFor(
   fetchFn: typeof fetch = fetch,
   supportsVision = false,
 ): LLMProvider {
+  if (!validWorkspaceCredential(profile.baseUrl, profile.apiKey)) {
+    throw new CustomLlmProbeError('endpoint_auth_failed', 'Invalid credential for this endpoint')
+  }
   const recordedModel = customLlmAlias(profile.profileId)
+  const subscription = isSubscriptionKey(profile.apiKey)
   const usageCompatibleFetch: typeof fetch = async (input, init) => {
+    if (subscription) init = { ...init, redirect: 'error' }
     const response = await fetchFn(input, init)
     if (response.status !== 400 || typeof init?.body !== 'string') return response
     try {
@@ -136,6 +145,7 @@ function providerFor(
     // of posting bytes an endpoint may reject or silently drop.
     supportsVision,
     includeErrorDetail: false,
+    redactDiagnostics: subscription ? 'quota-only' : false,
   })
 }
 
@@ -154,15 +164,26 @@ export async function probeCustomLlmEndpoint(
 ): Promise<{ supportsTools: true; supportsVision: boolean; verifiedAt: Date }> {
   const networkPolicy = options?.networkPolicy ?? 'private-network'
   const baseUrl = normalizeCustomLlmBaseUrl(input.baseUrl, networkPolicy)
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), options?.timeoutMs ?? 30_000)
   const provider = providerFor(
     { ...input, baseUrl, profileId: '00000000-0000-4000-8000-000000000000' },
     options?.fetchFn ?? (networkPolicy === 'public-only' ? createPublicCustomLlmFetch() : fetch),
   )
+  await probeStreamingTools(provider, options?.timeoutMs)
+  return {
+    supportsTools: true,
+    supportsVision: await probeCustomLlmVision(input, options),
+    verifiedAt: new Date(),
+  }
+}
+
+export async function probeStreamingTools(provider: LLMProvider, timeoutMs = 30_000, disableThinking = false): Promise<void> {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), timeoutMs)
   let toolName = ''
   let toolInput = ''
   let ended = false
+  let calls = 0
+  let responseStarted = false
 
   try {
     for await (const chunk of provider.stream({
@@ -179,9 +200,11 @@ export async function probeCustomLlmEndpoint(
         },
       }],
       maxTokens: 128,
+      ...(disableThinking ? { thinkingLevel: 'low' as const } : {}),
       signal: controller.signal,
     })) {
-      if (chunk.type === 'tool_use_start') toolName = chunk.name
+      responseStarted = true
+      if (chunk.type === 'tool_use_start') { toolName = chunk.name; calls++ }
       if (chunk.type === 'tool_use_delta') toolInput += chunk.input
       if (chunk.type === 'tool_use_end') ended = true
     }
@@ -195,11 +218,16 @@ export async function probeCustomLlmEndpoint(
     const status = typeof err === 'object' && err !== null && 'status' in err
       ? Number((err as { status?: unknown }).status)
       : undefined
-    if (status === 401 || status === 403) {
+    if (status === 429) throw new CustomLlmProbeError('endpoint_limited', 'The provider limited the verification request')
+    if (status === 403) throw new CustomLlmProbeError('endpoint_access_denied', 'The provider denied access to this model')
+    if (status === 401) {
       throw new CustomLlmProbeError('endpoint_auth_failed', 'The endpoint rejected the bearer credential', 422, { cause: err })
     }
     if (status === 404) {
       throw new CustomLlmProbeError('endpoint_model_missing', 'The endpoint or configured model was not found', 422, { cause: err })
+    }
+    if (responseStarted && status === undefined) {
+      throw new CustomLlmProbeError('endpoint_invalid_response', 'The provider returned an invalid verification stream')
     }
     if (status !== undefined) {
       throw new CustomLlmProbeError('endpoint_invalid_response', `The endpoint rejected the verification request (HTTP ${status})`, 422, { cause: err })
@@ -209,19 +237,15 @@ export async function probeCustomLlmEndpoint(
     clearTimeout(timeout)
   }
 
-  if (!ended || toolName !== 'connectionCheck') {
+  if (!ended || calls !== 1 || toolName !== 'connectionCheck') {
     throw new CustomLlmProbeError('endpoint_tools_unsupported', 'The endpoint did not return the required streamed tool call')
   }
   try {
     const parsed = JSON.parse(toolInput) as { ok?: unknown }
     if (parsed.ok !== true) throw new Error('ok was not true')
-  } catch (err) {
-    throw new CustomLlmProbeError('endpoint_invalid_response', 'The endpoint returned invalid tool-call arguments', 422, { cause: err })
-  }
-  return {
-    supportsTools: true,
-    supportsVision: await probeCustomLlmVision(input, options),
-    verifiedAt: new Date(),
+  } catch {
+    // JSON parse errors can quote arbitrary upstream text, including a reflected bearer.
+    throw new CustomLlmProbeError('endpoint_invalid_response', 'The endpoint returned invalid tool-call arguments')
   }
 }
 
@@ -264,6 +288,7 @@ export async function probeCustomLlmVision(
   let baseUrl: string
   try {
     baseUrl = normalizeCustomLlmBaseUrl(input.baseUrl, networkPolicy)
+    if (!validWorkspaceCredential(baseUrl, input.apiKey)) return false
   } catch {
     return false
   }
@@ -407,7 +432,7 @@ export function turnHasInlineImage(blocks: readonly ContentBlock[]): boolean {
 
 export function decideImageTurnRoute(params: {
   /** The resolved workspace route, or null when none applies. */
-  route: { supportsVision: boolean } | null
+  route: { supportsVision: boolean; selector?: string } | null
   turnHasImage: boolean
   /** The request named `custom:<id>` itself, rather than resolving a tier. */
   explicitCustomSelection: boolean
@@ -415,7 +440,7 @@ export function decideImageTurnRoute(params: {
   builtInServable: boolean
 }): ImageTurnRouteDecision {
   if (!params.route || !params.turnHasImage || params.route.supportsVision) return 'serve_on_route'
-  if (params.explicitCustomSelection || !params.builtInServable) return 'refuse'
+  if (params.explicitCustomSelection || params.route.selector?.startsWith(TOKEN_PLAN_PREFIX) || !params.builtInServable) return 'refuse'
   return 'fall_back_to_builtin'
 }
 
@@ -490,6 +515,7 @@ export function createWorkspaceCustomLlmResolver(
     networkPolicy?: CustomLlmNetworkPolicy
     fetchFn?: typeof fetch
     managedProvider?: LLMProvider
+    resolveTokenPlan?: (workspaceId: string, selector: string) => Promise<LLMProvider>
     /**
      * Ports for `wrapDocumentAdaptation`, the same pair the routing provider
      * receives. A custom route is built here, not by `createRoutingProvider`,
@@ -550,6 +576,18 @@ export function createWorkspaceCustomLlmResolver(
     }
 
     if (managedModel) {
+      // Only a persisted exact workspace route can select this credential.
+      // No global registry alias, deployment fallback or browser-use key.
+      const row = tokenPlanModel(managedModel)
+      if (row) {
+        if (!options?.resolveTokenPlan) throw new Error('Workspace Aliyun Token Plan is unavailable')
+        return {
+          provider: await options.resolveTokenPlan(workspaceId, row.alias), selector: row.alias,
+          modelTier, routeKind: 'managed', providerKeySource: 'user', profileId: null,
+          fallback: inertFallbackState(), supportsVision: row.capabilities.vision,
+          inputTokenLimit: row.contextWindow, maxTokens: row.maxOutput,
+        }
+      }
       return bindRecordedManagedRoute(managedModel, routeTier, modelTier, options?.managedProvider)
     }
 
@@ -602,7 +640,9 @@ export function createWorkspaceCustomLlmResolver(
     }
     const quotaFallback = target && target.workspaceId === workspaceId &&
       target.id === selectedProfile.quotaFallbackProfileId && target.endpointId !== selectedProfile.endpointId &&
-      target.supportsTools && target.verifiedAt &&
+      target.supportsTools && target.verifiedAt && validWorkspaceCredential(target.baseUrl, target.apiKey) &&
+      !!target.apiKey?.trim() && !!selectedProfile.apiKey?.trim() && target.apiKey.trim() !== selectedProfile.apiKey.trim() &&
+      !isSubscriptionKey(target.apiKey) &&
       target.modelId === selectedProfile.modelId && (!selectedProfile.supportsVision || target.supportsVision)
       ? buildProfileProvider(target) : undefined
     const fallbackState: CustomLlmFallbackState = {

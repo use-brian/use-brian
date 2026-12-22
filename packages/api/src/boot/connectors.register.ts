@@ -49,6 +49,10 @@ import {
   loadLlmProviderKeyEncryptionKey, createDbWorkspaceLlmProviderSettingsStore,
 } from '../db/workspace-llm-provider-settings.js'
 import { createDbWorkspaceCustomLlmEndpointStore } from '../db/workspace-custom-llm-endpoints.js'
+import { isSelfManagedProviderEnv } from '../edition.js'
+import { createWorkspaceTokenPlanStore } from '../db/workspace-aliyun-token-plan.js'
+import { createCodingPlan, createWorkspaceTokenPlan } from '../qwen-coding-plan.js'
+import { createCodingPlanStore } from '../db/personal-qwen-coding-plan.js'
 import { createWorkspaceCustomLlmResolver } from '../custom-llm-runtime.js'
 import { query } from '../db/client.js'
 import type { ConnectorsScope } from './scope.js'
@@ -149,6 +153,12 @@ export function registerConnectors(scope: ConnectorsScope) {
       return null
     }
   })()
+  const tokenPlan = env.ALIYUN_TOKEN_PLAN_ENABLED === true && isSelfManagedProviderEnv() && llmProviderEncryptionKey
+    ? createWorkspaceTokenPlan(createWorkspaceTokenPlanStore(llmProviderEncryptionKey), { distill: documentDistill, cache: distillateCache })
+    : undefined
+  const codingPlan = env.QWEN_CODING_PLAN_ENABLED === true && isSelfManagedProviderEnv() && llmProviderEncryptionKey
+    ? createCodingPlan(createCodingPlanStore(llmProviderEncryptionKey), { distill: documentDistill, cache: distillateCache })
+    : undefined
   const llmProviderSettingsStore = llmProviderEncryptionKey
     ? createDbWorkspaceLlmProviderSettingsStore(llmProviderEncryptionKey)
     : null
@@ -171,12 +181,13 @@ export function registerConnectors(scope: ConnectorsScope) {
   const resolveWorkspaceCustomLlm = createWorkspaceCustomLlmResolver(customLlmEndpointStore, {
     networkPolicy: customLlmNetworkPolicy,
     managedProvider: provider,
+    resolveTokenPlan: tokenPlan?.resolve,
     documentAdaptation: { distill: documentDistill, cache: distillateCache },
   })
 
   return {
     integrationStore, credKey, connectorInstanceStore, connectorSourceRuntimeFactory, workspaceSkillStore,
-    workspaceSkillFilesStore, skillStore, llmProviderSettingsStore, customLlmEndpointStore,
+    workspaceSkillFilesStore, skillStore, llmProviderSettingsStore, customLlmEndpointStore, codingPlan, tokenPlan,
     customLlmNetworkPolicy, resolveWorkspaceCustomLlm, jobStore, channelQuestionStore, customChannelStore,
     mcpSettingsStore, programmaticCaptureStore, workerRunsStore, connectorStore, assistantConnectorStore,
     workspaceToolPolicyStore, capabilityStore, apiKeyStore,

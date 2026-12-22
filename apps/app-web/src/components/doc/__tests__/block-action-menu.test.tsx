@@ -21,7 +21,6 @@ import type { Dictionary } from "@/lib/i18n/dictionaries/en";
 import { skillBodySchemaExtensions } from "@/lib/skill-markdown";
 import { browserDocExtensions } from "../doc-schema";
 import { BlockActionMenu } from "../block-action-menu";
-import type { BlockTarget } from "../block-actions";
 
 const mocks = vi.hoisted(() => ({ bestInternalShareLink: vi.fn() }));
 vi.mock("@/lib/api/internal-links", () => ({
@@ -55,20 +54,19 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function mountMenu(opts: { extensions: AnyExtension[]; pageContext?: boolean }) {
+function mountMenu(opts: { extensions: AnyExtension[]; pageContext?: boolean; task?: boolean }) {
+  const paragraph = { type: "paragraph", content: [{ type: "text", text: "hi" }] };
+  const block = opts.task
+    ? { type: "taskList", content: [{ type: "taskItem", attrs: { checked: true }, content: [paragraph] }] }
+    : paragraph;
+  const pos = opts.task ? 1 : 0;
   editorEl = document.createElement("div");
   document.body.appendChild(editorEl);
   editor = new Editor({
     element: editorEl,
     extensions: opts.extensions,
-    content: {
-      type: "doc",
-      content: [
-        { type: "paragraph", content: [{ type: "text", text: "hi" }] },
-      ],
-    },
+    content: { type: "doc", content: [block] },
   });
-  const target: BlockTarget = { node: editor.state.doc.child(0), pos: 0 };
   anchor = document.createElement("div");
   document.body.appendChild(anchor);
   host = document.createElement("div");
@@ -79,7 +77,7 @@ function mountMenu(opts: { extensions: AnyExtension[]; pageContext?: boolean }) 
       <I18nProvider locale="en" dict={dict}>
         <BlockActionMenu
           editor={editor!}
-          getTarget={() => target}
+          getTarget={() => ({ node: editor!.state.doc.nodeAt(pos)!, pos })}
           anchorEl={anchor}
           onClose={() => {}}
           {...(opts.pageContext ? { workspaceId: "w1", pageId: "p1" } : {})}
@@ -162,6 +160,40 @@ describe("[COMP:app-web/block-action-menu] capability gating", () => {
     expect(kinds.some((l) => l.includes(slashItems.to_do))).toBe(false);
     expect(kinds.some((l) => l.includes(slashItems.callout))).toBe(false);
     expect(kinds.some((l) => l.includes(slashItems.toggle))).toBe(false);
+  });
+
+  it("updates a to-do and its swatches without reopening the menu", () => {
+    mountMenu({ extensions: browserDocExtensions(), task: true });
+    openSubmenu(ba.color);
+    const row = editorEl!.querySelector("li")!;
+    const swatch = (label: string, grid: "text" | "background") => {
+      const buttons = flyoutEl().querySelectorAll<HTMLButtonElement>(
+        `[role="menuitemradio"][aria-label="${label}"]`,
+      );
+      return buttons[grid === "text" ? 0 : 1];
+    };
+
+    act(() => swatch(ba.colorYellow, "background").click());
+    expect(row.dataset.bg).toBe("yellow");
+    expect(swatch(ba.colorYellow, "background").getAttribute("aria-checked")).toBe("true");
+    expect(flyoutEl().textContent).toContain(ba.colorClear);
+
+    act(() => swatch(ba.colorDefault, "background").click());
+    expect(row.hasAttribute("data-bg")).toBe(false);
+    expect(swatch(ba.colorDefault, "background").getAttribute("aria-checked")).toBe("true");
+    expect(flyoutEl().textContent).not.toContain(ba.colorClear);
+
+    act(() => swatch(ba.colorBlue, "text").click());
+    act(() => swatch(ba.colorGreen, "background").click());
+    expect(row.dataset.color).toBe("blue");
+    expect(row.dataset.bg).toBe("green");
+    const reset = Array.from(flyoutEl().querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+      .find((button) => button.textContent === ba.colorClear);
+    act(() => reset!.click());
+    expect(row.hasAttribute("data-bg")).toBe(false);
+    expect(row.hasAttribute("data-color")).toBe(false);
+    expect(flyoutEl().textContent).not.toContain(ba.colorClear);
+    expect(row.querySelector("input")!.checked).toBe(true);
   });
 
   it("copies the capability-selected block link", async () => {

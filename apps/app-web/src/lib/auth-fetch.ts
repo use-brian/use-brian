@@ -1,4 +1,4 @@
-import { notifySessionRequired, sessionIdentity } from "@/lib/session-events";
+import { notifySessionRequired, sessionIdentity, tokenSubject } from "@/lib/session-events";
 /**
  * Authenticated fetch wrapper with transparent JWT refresh. Cloned from
  * apps/web/src/lib/auth-fetch.ts.
@@ -271,7 +271,12 @@ export class AuthRefreshUnavailableError extends TypeError {
 export async function authFetch(
   rawUrl: string,
   init: RequestInit = {},
+  expectedViewerId?: string,
 ): Promise<Response> {
+  // A refresh can return another account's token. Never send an owned body
+  // with that bearer, even on the first attempt after an expired session.
+  const wrongViewer = (bearer: string) => expectedViewerId !== undefined &&
+    (tokenSubject(bearer) !== expectedViewerId || getUserInfo()?.id !== expectedViewerId);
   // A connect made inside a workspace shares into that workspace, server side.
   const url = isConnectorPost(rawUrl, init.method) && typeof window !== "undefined"
     ? withConnectWorkspace(rawUrl, workspaceIdFromPath(window.location.pathname))
@@ -293,6 +298,7 @@ export async function authFetch(
       return new Response(null, { status: 401 });
     }
   }
+  if (wrongViewer(token)) return new Response(null, { status: 403 });
   const headers = withAuthHeader(init.headers, token);
   const credentials = usesGatewayCredentials() ? "include" : init.credentials;
   let response = await fetch(url, { ...init, headers, credentials });
@@ -300,6 +306,7 @@ export async function authFetch(
 
   const outcome = await tryRefreshToken();
   if (outcome.kind === "ok") {
+    if (wrongViewer(outcome.token)) return new Response(null, { status: 403 });
     const retryHeaders = withAuthHeader(init.headers, outcome.token);
     response = await fetch(url, { ...init, headers: retryHeaders, credentials });
     if (response.status === 401) redirectToLogin(requestIdentity);

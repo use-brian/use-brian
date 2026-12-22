@@ -42,7 +42,9 @@ import type { MeteredProfileStore } from '../db/metered-profile-store.js'
 import { isDefaultableClass, type WorkspaceModelDefaultsStore } from '../db/workspace-model-defaults-store.js'
 import type { WorkspaceCustomLlmEndpointStore } from '../db/workspace-custom-llm-endpoints.js'
 import { CUSTOM_LLM_TIERS, isCustomLlmTier } from '../db/workspace-custom-llm-endpoints.js'
-import { customLlmAlias } from '../custom-llm-runtime.js'
+import type { CodingPlan } from '../qwen-coding-plan.js'
+import { tokenPlanModel, tokenPlanModels } from '../aliyun-token-plan.js'
+import { CustomLlmProbeError, customLlmAlias } from '../custom-llm-runtime.js'
 import { deploymentCapabilities } from '../edition.js'
 import type { WorkspaceDecisionRoutingStore } from '../db/workspace-decision-routing.js'
 import type {
@@ -58,6 +60,8 @@ import {
 
 export type ModelMenuRouteOptions = {
   workspaceStore: WorkspaceStore
+  codingPlan?: Pick<CodingPlan, 'connected' | 'connect' | 'remove'>
+  tokenPlan?: Pick<CodingPlan, 'connected' | 'connect' | 'remove'>
   meteredProfileStore: MeteredProfileStore
   modelDefaultsStore: WorkspaceModelDefaultsStore
   customLlmEndpointStore?: WorkspaceCustomLlmEndpointStore
@@ -166,6 +170,44 @@ export function modelMenuRoutes(opts: ModelMenuRouteOptions): Router {
     return true
   }
 
+  // Never include a personal subscription in workspace model menus or defaults.
+  // The suffix is an opaque bearer token (RFC 6750), not an identifier.
+  const planKey = z.object({ apiKey: z.string().trim().max(2048).regex(/^sk-sp-[A-Za-z0-9._~+/-]+=*$/) }).strict()
+  for (const [path, plan] of [['me/qwen-coding-plan', opts.codingPlan], ['aliyun-token-plan', opts.tokenPlan]] as const)
+    router.all(`/workspaces/:workspaceId/${path}`, async (req, res) => {
+    res.set('Cache-Control', 'private, no-store')
+    if (!req.userId || !req.authSessionId || req.authVersion === undefined) {
+      return void res.status(401).json({ error: 'Sign in to manage a connection.' })
+    }
+    const { workspaceId } = req.params
+    if (!z.string().uuid().safeParse(workspaceId).success) return void res.sendStatus(400)
+    if (!['GET', 'PUT', 'DELETE'].includes(req.method)) return void res.sendStatus(405)
+    // A browser can refresh credentials into a different account mid-request.
+    // The expected viewer only narrows authority; never use it for a lookup.
+    if (req.query.viewerId !== req.userId) return void res.sendStatus(403)
+    if (!plan) {
+      if (req.method === 'GET') return void res.json({ enabled: false, connected: false })
+      return void res.sendStatus(404)
+    }
+    try {
+      const gate = path === 'aliyun-token-plan' ? adminOr403 : memberOr403
+      if (!(await gate(req, res, workspaceId))) return
+      const subscriber = { userId: req.userId, workspaceId }
+      if (req.method === 'GET') return void res.json({ enabled: true, connected: await plan.connected(subscriber) })
+      if (req.method === 'DELETE') {
+        await plan.remove(subscriber)
+        return void res.json({ enabled: true, connected: false })
+      }
+      const input = planKey.safeParse(req.body)
+      if (!input.success) return void res.status(400).json({ code: 'invalid_coding_plan_key' })
+      await plan.connect(subscriber, input.data.apiKey)
+      res.json({ enabled: true, connected: true })
+    } catch (error) {
+      if (error instanceof CustomLlmProbeError) return void res.status(error.httpStatus).json({ code: error.code })
+      res.status(500).json({ code: 'coding_plan_unavailable' })
+    }
+  })
+
   router.get('/models/menu', async (req, res) => {
     const workspaceId = typeof req.query.workspaceId === 'string' ? req.query.workspaceId : ''
     if (!workspaceId) return void res.status(400).json({ error: 'workspaceId is required' })
@@ -183,6 +225,7 @@ export function modelMenuRoutes(opts: ModelMenuRouteOptions): Router {
       storedRoutes,
       decisionSetting,
       approvedDecisionProfiles,
+      tokenPlanConnected,
     ] = await Promise.all([
       opts.meteredProfileStore.list(workspaceId),
       opts.modelDefaultsStore.list(workspaceId),
@@ -206,6 +249,7 @@ export function modelMenuRoutes(opts: ModelMenuRouteOptions): Router {
             return []
           })
         : Promise.resolve([]),
+      opts.tokenPlan?.connected({ workspaceId, userId: req.userId! }) ?? false,
     ])
     let modelRoutes = storedRoutes
     const legacyPreference = opts.configuredProviders.preferredProvider
@@ -260,8 +304,11 @@ export function modelMenuRoutes(opts: ModelMenuRouteOptions): Router {
       classes,
       managedRouteModels: Object.fromEntries(CUSTOM_LLM_TIERS.map(tier => [
         tier,
-        managedRouteModelMenu(tier, selfManagedProviders, opts.configuredProviders,
-          modelRoutes.find(route => route.tier === tier)?.modelAlias).map(serializeRow),
+        [
+          ...managedRouteModelMenu(tier, selfManagedProviders, opts.configuredProviders,
+            modelRoutes.find(route => route.tier === tier)?.modelAlias).map(serializeRow),
+          ...(tokenPlanConnected ? tokenPlanModels.map(({ maxOutput: _, ...model }) => ({ ...model, tier, class: 'subscription' })) : []),
+        ],
       ])),
       profiles: visibleProfiles,
       defaults: defaults.filter((d) =>
@@ -286,7 +333,7 @@ export function modelMenuRoutes(opts: ModelMenuRouteOptions): Router {
       ),
       customTierDefaults,
       modelRoutes: modelRoutes.map((route) => {
-        const row = route.modelAlias ? registryRow(route.modelAlias) : undefined
+        const row = route.modelAlias ? tokenPlanModel(route.modelAlias) ?? registryRow(route.modelAlias) : undefined
         return {
           ...route,
           modelDisplayName: row?.displayName ?? null,
@@ -461,19 +508,19 @@ export function modelMenuRoutes(opts: ModelMenuRouteOptions): Router {
     const actingUserId = (req as { userId?: string }).userId!
 
     if ('modelAlias' in parsed.data) {
+      const tokenModel = tokenPlanModel(parsed.data.modelAlias)
       const row = registryRow(parsed.data.modelAlias)
-      if (
-        !row ||
-        !canRouteManagedModel(row, tier, selfManagedProviders) ||
-        !isRegistryModelAvailable(row, opts.configuredProviders)
-      ) {
+      const modelAlias = tokenModel
+        ? await opts.tokenPlan?.connected({ workspaceId: req.params.wid, userId: actingUserId }) && tokenModel.alias
+        : row && canRouteManagedModel(row, tier, selfManagedProviders) && isRegistryModelAvailable(row, opts.configuredProviders) && row.alias
+      if (!modelAlias) {
         return void res.status(400).json({ error: 'Model is not available for this tier' })
       }
       const route = await opts.customLlmEndpointStore.setManagedTierRoute({
         actingUserId,
         workspaceId: req.params.wid,
         tier,
-        modelAlias: row.alias,
+        modelAlias,
       })
       return void res.json({ route })
     }

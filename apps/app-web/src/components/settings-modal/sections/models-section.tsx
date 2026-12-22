@@ -67,6 +67,7 @@ import {
 import { CustomLlmEndpointsBlock } from "./custom-llm-endpoints-block";
 import { WorkspaceLlmKeyBlock } from "./llm-key-block";
 import { CodexProviderCard } from "./codex-provider-card";
+import { CodingPlanCard } from "./qwen-coding-plan-card";
 
 const DEFAULTABLE_CLASSES: WorkspaceModelDefault["modelClass"][] = ["standard-pro", "max", "research"];
 const CUSTOM_TIERS: CustomLlmTier[] = ["standard", "pro", "max", "research"];
@@ -657,6 +658,11 @@ export function ModelsSection() {
                 <CodexProviderCard />
               </section>
             ) : null}
+
+            {deploymentCapabilities().selfManagedProviders && <>
+              <CodingPlanCard workspaceId={workspaceId} />
+              <CodingPlanCard workspaceId={workspaceId} plan="aliyun-token-plan" />
+            </>}
 
             <section className="rounded-xl border border-border/70 p-4">
               <WorkspaceLlmKeyBlock embedded showCustomEndpoints={false} />

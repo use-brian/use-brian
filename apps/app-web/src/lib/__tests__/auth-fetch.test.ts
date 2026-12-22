@@ -151,6 +151,21 @@ describe("[COMP:app-web/auth-fetch] shared session recovery", () => {
       expect(events).not.toHaveBeenCalled(); expect(location.href).toContain("refresh-and-return");
     } finally { stop(); }
   });
+  it("does not replay an owned prompt or key with another viewer's refreshed token", async () => {
+    const other = `h.${btoa(JSON.stringify({ sub: "other" }))}.s`;
+    native({ kind: "ok", tokens: { accessToken: other, refreshToken: "rotated" } });
+    const user = await import("@/lib/user");
+    const current = vi.spyOn(user, "getUserInfo").mockReturnValue({ id: "u", name: "User", email: "user@example.test" });
+    const network = vi.fn().mockResolvedValue(new Response(null, { status: 401 }));
+    vi.stubGlobal("fetch", network);
+    try {
+      const post = (id: string) => authFetch("https://api.example.com/api/chat", { method: "POST", body: "private" }, id);
+      expect((await post("other")).status).toBe(403);
+      expect(network).not.toHaveBeenCalled();
+      expect((await post("u")).status).toBe(403);
+      expect(network).toHaveBeenCalledOnce();
+    } finally { current.mockRestore(); }
+  });
   it("joins the app recovery flow after the retry is also rejected, without starting OAuth", async () => {
     const { subscribeSessionEvents } = await import("../session-events");
     const bridge = native({ kind: "ok", tokens: { accessToken: tokenWithExp(Math.floor(Date.now()/1000)+3600), refreshToken: "rotated" } });

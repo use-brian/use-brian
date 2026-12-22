@@ -1,14 +1,18 @@
-// [COMP:api/portable-restore] Native external dependency admission changes one private routine.
+// [COMP:api/portable-restore] Personal subscriptions require a new opt-in after transfer.
 import { reviewedTelegramRecoveryRelease } from './installation-authentication-8374.mjs'
 import { pageProjectRelease } from './installation-authentication-8408.mjs'
 
-export function externalDependencyClassification(previous) {
-  return { ...previous, ledgerCount: previous.ledgerCount + 1 }
-}
-
-export const externalDependencyRelease = reviewedTelegramRecoveryRelease(
-  pageProjectRelease.currentInstallationAuthenticationSource, '8409_batched_external_source_dependencies.sql',
-  'a4cadf7fafa2f23844c71b4f69e795208097dfb7e04842e197f2d58cb41fd315',
-  { functions: ['read_admitted_external_source_dependencies_before_fields'], tables: [], types: [], triggers: [] },
-  '489490a5762a6ede4693701c029d364527d16c41c08a037c9aa3128176589bb2',
+const table = 'personal_qwen_coding_plan'
+export const personalPlanRelease = reviewedTelegramRecoveryRelease(
+  pageProjectRelease.currentInstallationAuthenticationSource, '8409_personal_qwen_coding_plan.sql',
+  'b231fe77b063919caa748eda81676ea733193f249bd1d245d66d895aea58232d',
+  { functions: [], tables: [table], types: [], triggers: [] },
+  '54751a9cead354b72e3ac5ca46ce71c4a23e66bf86b3935fdd05d9dd97a821d4',
 )
+
+export function personalPlanClassification(previous) {
+  return { ...previous, ledgerCount: previous.ledgerCount + 1, tables: [...previous.tables, {
+    schema: 'public', table, ownership: 'installation_derived',
+    generatedColumns: [], identityColumns: [], forceRls: false, namedSlots: [],
+  }] }
+}

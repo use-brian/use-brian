@@ -182,6 +182,30 @@ describe("[COMP:app-web/models-settings] workspace tier routing", () => {
     }
   });
 
+  it("offers Aliyun in all tier dropdowns after connecting and saves the workspace alias", async () => {
+    const aliyun = { ...model, alias: "aliyun-token-plan:qwen3.7-max", displayName: "Qwen 3.7 Max · Aliyun Token Plan", provider: "Aliyun Token Plan" };
+    const menu = { ...baseMenu, managedRouteModels: { standard: [aliyun], pro: [aliyun], max: [aliyun], research: [aliyun] } };
+    fetchModelMenu.mockResolvedValueOnce(menu).mockResolvedValue({ ...menu, modelRoutes: [{ tier: "pro", modelAlias: aliyun.alias }] });
+    getCustomLlmConfiguration.mockResolvedValue({ endpoints: [], tierDefaults: [] });
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<I18nProvider locale="en" dict={en}><ModelsSection /></I18nProvider>));
+      for (const label of [t.classStandard, t.classMax, t.classResearch, t.classPro]) {
+        const options = await openTier(container, label);
+        const option = options.find(row => row.textContent?.includes(aliyun.displayName));
+        expect(option).toBeDefined();
+        if (label === t.classPro) await act(async () => option!.click());
+        else await act(async () => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click());
+      }
+      expect(setWorkspaceModelRoute).toHaveBeenCalledExactlyOnceWith("ws-1", "pro", { modelAlias: aliyun.alias });
+      expect(container.querySelector(`button[aria-label="${t.classPro}"]`)?.textContent).toContain(aliyun.displayName);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
   it("saves a cross-tier managed route, renders its exact saved alias, and restores Auto", async () => {
     const menu = {
       ...baseMenu,

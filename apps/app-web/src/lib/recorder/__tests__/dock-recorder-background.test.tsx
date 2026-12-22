@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { InteractionSessionUnavailable } from "../dock-recorder-bridge";
+import { getDockRecorderSessionId, InteractionSessionUnavailable, registerDockRecorderChatTarget, resetDockRecorderBridgeForTest, sendDockRecorderVoiceClip } from "../dock-recorder-bridge";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -23,9 +23,10 @@ vi.mock("@/lib/desktop-auth-source", () => ({ desktopBridge: mocks.desktopBridge
 
 const owner = { viewerId: "viewer-a", workspaceId: "workspace-1", applicationId: "native", apiOrigin: "https://api.example" };
 vi.mock("@/lib/offline/application-write-authority", () => ({
-  currentOfflineWriteAuthority: () => owner,
+  currentOfflineWriteAuthority: () => currentOwner,
   sameOfflineWriteAuthority: (a: unknown, b: unknown) => !!a && JSON.stringify(a) === JSON.stringify(b),
 }));
+let currentOwner = owner;
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason: Error) => void;
@@ -86,6 +87,8 @@ describe("[COMP:app-web/dock-recorder] non-blocking saves", () => {
   });
   afterEach(() => {
     act(() => root.unmount());
+    resetDockRecorderBridgeForTest();
+    currentOwner = owner;
     container.remove();
     vi.clearAllTimers();
     vi.useRealTimers();
@@ -321,6 +324,70 @@ describe("[COMP:app-web/dock-recorder] non-blocking saves", () => {
     expect(api.recovery.map((s) => s.id)).toEqual([a.spoolSessionId()]);
     expect(await mocks.store!.listSessions()).toHaveLength(1);
   });
+
+  it.each(["session", "viewer", "plan", "page exit", "before upload", "unacknowledged", "rerender"])(
+    "pins a short capture to the original Chat destination: %s", async change => {
+      const voice = deferred<string>();
+      mocks.uploadVoiceClip.mockReturnValue(voice.promise);
+      const engine = makeEngine(30_000);
+      const hidden = vi.fn().mockResolvedValue(true);
+      const send = vi.fn().mockResolvedValue(change !== "unacknowledged");
+      const other = vi.fn().mockResolvedValue(true);
+      let session = "original";
+      const target = { voiceDestination: {}, getSessionId: () => session, sendVoiceClip: send };
+      const release = registerDockRecorderChatTarget(target);
+      options.getSessionId = () => getDockRecorderSessionId(() => session);
+      options.sendVoiceClip = id => sendDockRecorderVoiceClip(id, hidden);
+      await render(); await start();
+      if (change === "before upload") release();
+      await stop();
+      if (change === "before upload") expect(mocks.uploadVoiceClip).not.toHaveBeenCalled();
+      else expect(mocks.uploadVoiceClip).toHaveBeenCalledWith(expect.any(File), "original", owner, expect.any(Function));
+      if (change === "session") session = "other";
+      if (change === "viewer") currentOwner = { ...owner, viewerId: "viewer-b" };
+      if (change === "page exit") release();
+      if (change === "plan") registerDockRecorderChatTarget({ ...target, voiceDestination: {}, sendVoiceClip: other });
+      if (change === "rerender") { release(); registerDockRecorderChatTarget({ ...target }); }
+      await act(async () => voice.resolve("voice-file"));
+      expect(hidden).not.toHaveBeenCalled();
+      expect(other).not.toHaveBeenCalled();
+      expect(send).toHaveBeenCalledTimes(change === "rerender" || change === "unacknowledged" ? 1 : 0);
+      expect((await mocks.store!.listSessions()).map(row => row.id)).toEqual(change === "rerender" ? [] : [engine.spoolSessionId()]);
+    });
+
+  it.each(["adopted", "replaced", "different session", "rejected", "changed viewer"])(
+    "binds a fresh voice upload to the visible personal Chat: %s", async outcome => {
+      const created = deferred<string>();
+      const engine = makeEngine(30_000);
+      const hidden = vi.fn(), send = vi.fn().mockResolvedValue(true);
+      let session: string | undefined;
+      const target = { voiceDestination: {}, getSessionId: () => session, sendVoiceClip: send,
+        ensureInteractionSession: vi.fn(() => created.promise) };
+      registerDockRecorderChatTarget(target);
+      options.getSessionId = () => getDockRecorderSessionId(() => "hidden");
+      options.sendVoiceClip = id => sendDockRecorderVoiceClip(id, hidden);
+      mocks.uploadVoiceClip.mockResolvedValue("voice-file");
+      await render(); await start(); await stop();
+      expect(target.ensureInteractionSession).toHaveBeenCalledOnce();
+      expect(mocks.uploadVoiceClip).not.toHaveBeenCalled();
+      session = outcome === "different session" ? "other" : "created";
+      if (outcome === "replaced") registerDockRecorderChatTarget({ ...target, voiceDestination: {} });
+      if (outcome === "changed viewer") currentOwner = { ...owner, viewerId: "someone-else" };
+      await act(async () => {
+        if (outcome === "rejected") created.reject(new Error("occupied"));
+        else created.resolve("created");
+      });
+      expect(hidden).not.toHaveBeenCalled();
+      if (outcome === "adopted") {
+        expect(mocks.uploadVoiceClip).toHaveBeenCalledWith(expect.any(File), "created", owner, expect.any(Function));
+        expect(send).toHaveBeenCalledExactlyOnceWith("voice-file");
+        expect(await mocks.store!.listSessions()).toHaveLength(0);
+      } else {
+        expect(mocks.uploadVoiceClip).not.toHaveBeenCalled();
+        expect(send).not.toHaveBeenCalled();
+        expect((await mocks.store!.listSessions()).map(row => row.id)).toEqual([engine.spoolSessionId()]);
+      }
+    });
 
   it("also frees short voice capture without making it wait behind a meeting save", async () => {
     const meeting = deferred<MeetingCaptureOutcome>();

@@ -241,6 +241,8 @@ describe("[COMP:web/recording-upload] operation ownership", () => {
 
     expect(latest!.status).toBe("done");
     expect(latest!.message).toBe("Recording attached.");
-    expect(api.estimateRecording).toHaveBeenCalledWith("recording-1");
+    const { session } = api.startRecordingUpload.mock.calls[0][0];
+    expect(session.assertCurrent).toBeTypeOf("function");
+    expect(api.estimateRecording).toHaveBeenCalledWith("recording-1", session);
   });
 });
