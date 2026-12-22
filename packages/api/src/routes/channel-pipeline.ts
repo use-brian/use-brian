@@ -1349,7 +1349,8 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     : undefined
   let session: Session
   try {
-    const address = { assistantId: assistant.id, userId, channelType, channelId: sessionChannelId }
+    const address = { assistantId: assistant.id, userId, channelType, channelId: sessionChannelId,
+      ...(isGroupChat ? { providerGroup: true } : {}) }
     if (linkedFeishu && params.credentialCurrent && !await params.credentialCurrent()) {
       throw new ContextNotAvailableError('workspace', 'not_a_member')
     }

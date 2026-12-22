@@ -415,6 +415,7 @@ describe('[COMP:workflow/channel-delivery] thread-reply pass-through', () => {
       { text: 'per-person update', format: 'markdown' },
     )
     expect(outcome).toMatchObject({ status: 'delivered', channelId: 'group-1' })
+    expect(findOrCreateSession).toHaveBeenCalledWith(expect.objectContaining({ providerGroup: true }))
   })
 
   it('whatsapp cloud: refuses a delayed group reply when the triggering participant is no longer allowed', async () => {

@@ -64,6 +64,7 @@ import type { FeishuCredentials } from '../db/channel-integrations.js'
 import {
   createDeliveryAudienceAuthorizer,
   createDeliveryAudienceEnvelopeResolver,
+  externalAudienceType,
   resolveGroupAudienceSystem,
   type AuthorizeDeliveryAudience,
   type DeliveryAudienceInput,
@@ -146,15 +147,14 @@ export function createWorkflowChannelDelivery(
  * The session a delivery is persisted into: the group's room when the group
  * converged (§4.4), else the per-user delivery session.
  */
-async function deliverySession(params: {
-  workspaceId: string; assistantId: string; userId: string; channelType: string; channelId: string
-}): Promise<Pick<Session,'id'|'anchorKind'>> {
+async function deliverySession(params: DeliveryAudienceInput): Promise<Pick<Session,'id'|'anchorKind'>> {
   const room = conversationAnchorWriteAdmissionActive() ? await findRoomDeliveryAddress(params) : await findRoomForDelivery(params)
   return room ?? findOrCreateSession({
     assistantId: params.assistantId,
     userId: params.userId,
     channelType: params.channelType,
     channelId: params.channelId,
+    providerGroup: (params.recipientType ?? externalAudienceType(params.channelType, params.channelId)) === 'group',
   })
 }
 

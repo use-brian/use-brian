@@ -213,7 +213,7 @@ function envelopeDenied(detail?: DeliveryAudienceDenialDetail, diagnostic?: Deli
   return denial(detail, diagnostic)
 }
 
-function externalAudienceType(channelType: string, channelId: string): 'individual' | 'group' | null {
+export function externalAudienceType(channelType: string, channelId: string): 'individual' | 'group' | null {
   const bare = parseTopicChannelId(channelId).chatId
   if (channelType === 'telegram') return bare.startsWith('-') ? 'group' : 'individual'
   if (channelType === 'slack') return bare.startsWith('D') ? 'individual' : /^[CG]/.test(bare) ? 'group' : null

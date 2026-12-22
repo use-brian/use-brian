@@ -324,6 +324,8 @@ type CreateSessionParams = {
   userId: string
   channelType: string
   channelId: string
+  /** Unconverged provider groups also have personal rows, but are not DMs. */
+  providerGroup?: boolean
   appId?: string
   /**
    * UI surface the session was created from. Persisted on first
