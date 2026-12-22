@@ -30,7 +30,7 @@ vi.mock("@/lib/use-coding-plan", () => ({ useCodingPlan: (_: string, viewer: str
   data: { enabled: !!viewer, connected: ports.connected },
 }) }));
 vi.mock("@/components/doc/composer-controls", () => ({ ComposerControls: (props: ComponentProps<typeof ComposerControls>) =>
-  <div data-choice={props.customSelectedKey ?? "ordinary"}>{props.customOptions?.map(option =>
+  <div data-choice={props.customSelectedKey ?? "ordinary"}><button data-plan="ordinary" onClick={() => props.onCustomSelect?.(null)}>Standard</button>{props.customOptions?.map(option =>
     <button key={option.key} data-plan={option.key} onClick={() => props.onCustomSelect?.(option.key)}>{option.label}</button>)}</div> }));
 vi.mock("@/components/context/mode-aware-context", () => ({ useCreationContext: () => ({ ready: true,
   teamId: null, projectId: null, snapshot: () => ({ contextGroupId: null, contextProjectId: null }), isCurrent: () => true }) }));
@@ -90,7 +90,13 @@ afterEach(() => {
 });
 
 describe("private plan dispatch", () => {
-  it.each(["qwen-coding-plan", "aliyun-token-plan"])("keeps %s and the draft until a save, not a session frame", async plan => {
+  it("leaves workspace Token Plan routing to the standard tier picker", async () => {
+    expect(host.querySelector('[data-plan="aliyun-token-plan"]')).toBeNull();
+    type("Workspace turn"); await send();
+    expect(net.lastChat().body.model).toBe("standard");
+    expect(net.lastChat().body).not.toHaveProperty("codingPlanViewerId");
+  });
+  it.each(["qwen-coding-plan"])("keeps %s and the draft until a save, not a session frame", async plan => {
     select(plan); type("First"); await send();
     expect(net.lastChat().body).toMatchObject({ model: plan, codingPlanViewerId: "member", sessionAudience: "personal", message: "First" });
     await frame("session", { sessionId: "created", turnId: TURN_A }); await render();
@@ -108,19 +114,19 @@ describe("private plan dispatch", () => {
     Object.defineProperty(input, "files", { value: [new File(["test"], "notes.txt", { type: "text/plain" })] });
     await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); await settle(); });
     expect(ports.upload).toHaveBeenCalledOnce();
-    select("aliyun-token-plan"); select("qwen-coding-plan");
+    select("ordinary"); select("qwen-coding-plan");
     await act(async () => { pending.resolve(Response.json({ sessionId: "created", files: [{ id: "uploaded" }] })); await settle(); });
     expect(location.search).toBe(""); expect(editor().value).toBe("Keep this draft");
     expect(tray().occupied()).toBe(false); expect(net.chats).toHaveLength(0);
   });
   it("adopts the upload tray and clears only the submitted chips and text", async () => {
-    select("aliyun-token-plan"); type("First");
+    select("qwen-coding-plan"); type("First");
     const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
     Object.defineProperty(input, "files", { value: [new File(["test"], "notes.txt", { type: "text/plain" })] });
     await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); await settle(); }); await render();
-    expect(location.search).toBe("?s=created"); expect(choice()).toBe("aliyun-token-plan");
+    expect(location.search).toBe("?s=created"); expect(choice()).toBe("qwen-coding-plan");
     act(() => tray().setRecordings([staged("before")])); await send();
-    expect(net.lastChat().body).toMatchObject({ model: "aliyun-token-plan", sessionId: "created", fileIds: ["uploaded"], attachedRecordingIds: ["before"] });
+    expect(net.lastChat().body).toMatchObject({ model: "qwen-coding-plan", sessionId: "created", fileIds: ["uploaded"], attachedRecordingIds: ["before"] });
     type("Later"); act(() => { tray().setRecordings(rows => [...rows, staged("after")]);
       tray().update(rows => [...rows, { ...rows[0]!, fileId: "later", localId: "later" }]); });
     await frame("session", { sessionId: "created", turnId: TURN_A });
@@ -128,7 +134,7 @@ describe("private plan dispatch", () => {
     expect(editor().value).toBe("Later"); expect(tray().getRecordings().rows).toEqual([staged("after")]);
     expect(tray().getSnapshot().map(row => row.fileId)).toEqual(["later"]);
   });
-  it.each(["ordinary", "qwen-coding-plan", "aliyun-token-plan"])("keeps the %s short-clip target through session creation", async plan => {
+  it.each(["ordinary", "qwen-coding-plan"])("keeps the %s short-clip target through session creation", async plan => {
     if (plan !== "ordinary") select(plan);
     const target = currentVoiceDestination();
     await act(async () => { expect(await currentVoiceSessionCreator()!()).toBe("created"); }); await render();
@@ -149,7 +155,7 @@ describe("private plan dispatch", () => {
     ports.rosterReady = true;
     history.replaceState(null, "", "/w/workspace/chat?s=unknown&v=personal");
     await render();
-    expect(host.querySelector("[data-plan]")).toBeNull();
+    expect(host.querySelector('[data-plan="qwen-coding-plan"]')).toBeNull();
     expect(currentVoiceSessionCreator()).toBeUndefined();
     expect(net.chats).toHaveLength(0);
   });
@@ -165,13 +171,13 @@ describe("private plan dispatch", () => {
     const pending = deferred<Response>(); ports.upload.mockReturnValueOnce(pending.promise);
     let creation!: Promise<string>;
     await act(async () => { creation = currentVoiceSessionCreator()!(); await settle(2); });
-    select("aliyun-token-plan"); select("qwen-coding-plan");
+    select("ordinary"); select("qwen-coding-plan");
     pending.resolve(Response.json({ session: { id: "created" } }));
     await expect(creation).rejects.toThrow("Chat changed");
     expect(location.search).toBe(""); expect(net.chats).toHaveLength(0);
   });
   it("stages a launcher handoff instead of auto-sending after resetting a subscription pane", async () => {
-    select("aliyun-token-plan"); type("Previous draft");
+    select("qwen-coding-plan"); type("Previous draft");
     await act(async () => { stashChatHandoff({ workspaceId: "workspace", assistantId: "assistant", text: "Incoming",
       fileIds: ["file"], attachedRecordingIds: ["audio"], ts: Date.now() }); });
     expect(net.chats).toHaveLength(0); expect(editor().value).toBe("Incoming");
@@ -195,7 +201,7 @@ describe("private plan dispatch", () => {
     history.replaceState(null, "", "/w/workspace/chat"); await render(); expect(editor().value).toBe("Fresh");
   });
   it("retires the old viewer's selection, editor and outstanding session creation", async () => {
-    select("aliyun-token-plan"); type("Private draft");
+    select("qwen-coding-plan"); type("Private draft");
     const pending = deferred<Response>(); ports.upload.mockReturnValueOnce(pending.promise);
     let creation!: Promise<string>;
     await act(async () => { creation = currentVoiceSessionCreator()!(); await settle(2); });

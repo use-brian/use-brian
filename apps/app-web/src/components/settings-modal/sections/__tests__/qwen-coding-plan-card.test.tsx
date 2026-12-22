@@ -6,8 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/lib/i18n/client";
 import type { Dictionary } from "@/lib/i18n/dictionaries";
 import { en } from "@/lib/i18n/dictionaries/en";
-import { readSurfaceCache, resetSurfaceCache } from "@/lib/surface-cache";
-import { codingPlanCacheKey } from "@/lib/surface-prefetch";
+import { readSurfaceCache, resetSurfaceCache, seedSurfaceCache } from "@/lib/surface-cache";
+import { codingPlanCacheKey, settingsModelsCacheKey } from "@/lib/surface-prefetch";
 import { CodingPlanCard } from "../qwen-coding-plan-card";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -56,6 +56,8 @@ afterEach(() => { act(() => root.unmount()); host.remove(); resetSurfaceCache();
 describe("personal Coding Plan connection", () => {
   it("verifies Beijing directly on Save and waits for the server before showing Connected", async () => {
     const plan = en.chrome.settingsModal.tokenPlan;
+    const modelsKey = settingsModelsCacheKey("one");
+    seedSurfaceCache(modelsKey, { managedRouteModels: {} });
     await show(); await enter("sk-sp-international");
     await show("one", "aliyun-token-plan");
     expect(password().value).toBe("");
@@ -73,8 +75,9 @@ describe("personal Coding Plan connection", () => {
     expect(password().disabled).toBe(true);
     expect(readSurfaceCache(codingPlanCacheKey("one", "member-a", "aliyun-token-plan")).data).toEqual({ enabled: true, connected: false });
     await act(async () => resolve(response(true)));
-    expect(authFetch).toHaveBeenLastCalledWith(expect.stringContaining("/me/aliyun-token-plan?viewerId=member-a"), expect.objectContaining({ method: "PUT", body: JSON.stringify({ apiKey: secret }) }), "member-a");
+    expect(authFetch).toHaveBeenLastCalledWith(expect.stringContaining("/one/aliyun-token-plan?viewerId=member-a"), expect.objectContaining({ method: "PUT", body: JSON.stringify({ apiKey: secret }) }), "member-a");
     expect(password().value).toBe("");
+    expect(readSurfaceCache(modelsKey).data).toBeUndefined();
     expect(password().labels?.[0].textContent).toBe(plan.replace);
     expect(host.querySelector('[role="status"]')?.textContent).toBe(t.connected);
     expect(readSurfaceCache(codingPlanCacheKey("one", "member-a", "aliyun-token-plan")).data).toEqual({ enabled: true, connected: true });

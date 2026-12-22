@@ -4387,6 +4387,7 @@ export const zhCN: Dictionary = {
         saveError: "无法保存设置档,请再试一次。",
       },
       tokenPlan: {
+        description: "连接此工作区后，即可在分级路由中选择阿里云模型。",
         title: "阿里云百炼 Token Plan API 密钥 · 北京", model: "Qwen 3.7 Plus · Token Plan（北京）",
         key: "Token Plan API 密钥", replace: "更换 Token Plan API 密钥", placeholder: "粘贴北京地域的 Token Plan API 密钥（sk-sp-…）",
         unavailable: "Token Plan 需要已连接的账号，且私人聊天只能选择一位助手。研究模式请选择其他模型。",

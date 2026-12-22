@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { codingPlanRequest, CodingPlanRequestError } from "@/lib/api/qwen-coding-plan";
 import { useT } from "@/lib/i18n/client";
 import { evictSurfaceCacheKey, seedSurfaceCache } from "@/lib/surface-cache";
+import { settingsModelsCacheKey } from "@/lib/surface-prefetch";
 import { getUserInfo, subscribeUserInfo } from "@/lib/user";
 import { useCodingPlan } from "@/lib/use-coding-plan";
 
@@ -35,6 +36,7 @@ function Connection({ workspaceId, viewerId, cacheKey, connected, plan }: { work
 
   async function change(disconnect: boolean) {
     if (saving || getUserInfo()?.id !== viewerId || (!disconnect && !secret.trim())) return;
+    const modelsKey = settingsModelsCacheKey(workspaceId);
     setPending(disconnect ? "disconnect" : "verify");
     setFailure(null);
     try {
@@ -43,6 +45,7 @@ function Connection({ workspaceId, viewerId, cacheKey, connected, plan }: { work
       setSecret("");
       evictSurfaceCacheKey(cacheKey);
       seedSurfaceCache(cacheKey, next);
+      if (beijing) evictSurfaceCacheKey(modelsKey);
     } catch (error) {
       setFailure(error instanceof CodingPlanRequestError ? error.code : "failed");
     } finally {
@@ -53,7 +56,7 @@ function Connection({ workspaceId, viewerId, cacheKey, connected, plan }: { work
   return <section className="space-y-3 rounded-xl border border-border/70 p-4" aria-label={labels.title}>
     <div>
       <h3 className="text-sm font-medium">{labels.title}</h3>
-      <p className="text-[12px] text-muted-foreground mt-0.5">{t.description}</p>
+      <p className="text-[12px] text-muted-foreground mt-0.5">{beijing ? tokenPlan.description : t.description}</p>
     </div>
     <div role="status" className="rounded-lg bg-muted/30 px-3 py-2 text-[13px]">
       {pending === "verify" ? t.verifying : connected ? <span className="font-medium">{t.connected}</span> : <span className="text-muted-foreground">{t.noKey}</span>}

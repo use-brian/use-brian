@@ -146,7 +146,7 @@ import { AssistantAvatar } from "@/components/assistant-avatar";
 import { ComposerControls } from "@/components/doc/composer-controls";
 import { useChatModelTier } from "@/lib/chat-model";
 import { useCodingPlan } from "@/lib/use-coding-plan";
-import { QWEN_CODING_PLAN, ALIYUN_TOKEN_PLAN, isPersonalPlan, type PersonalPlanSelector } from "@use-brian/shared/model-registry";
+import { QWEN_CODING_PLAN, type PersonalPlanSelector } from "@use-brian/shared/model-registry";
 import {
   Popover,
   PopoverContent,
@@ -1261,18 +1261,11 @@ function ViewerChatSurface({ workspaceId, meId }: { workspaceId: string; meId: s
 
   const planHere = voiceInteractionHere && (!activeSessionId || (!activeContextSession && !!adopted) ||
     (activeContextSession?.appOrigin === APP_ORIGIN && activeContextSession.transport === "web"));
-  const { codingPlan, tokenPlan } = useT().chrome.settingsModal;
-  const planCopy = selectedPlan === ALIYUN_TOKEN_PLAN.selector ? tokenPlan : codingPlan;
-  const international = useCodingPlan(workspaceId, planHere ? meId : null);
-  const beijing = useCodingPlan(workspaceId, planHere ? meId : null, ALIYUN_TOKEN_PLAN.selector);
-  const planOptions = [
-    { key: QWEN_CODING_PLAN.selector, copy: codingPlan, status: international.data },
-    { key: ALIYUN_TOKEN_PLAN.selector, copy: tokenPlan, status: beijing.data },
-  ].flatMap(({ key, copy, status }) => {
-    const available = planHere && (!activeSessionId || !sessionRoster.error) && !!status?.enabled && status.connected;
-    return available || key === selectedPlan ? [{ key, label: copy.model, sublabel: available ? codingPlan.hint : copy.unavailable, available }] : [];
-  });
-  const planAvailable = planOptions.some(option => option.key === selectedPlan && option.available);
+  const planCopy = useT().chrome.settingsModal.codingPlan;
+  const { data: personalPlan } = useCodingPlan(workspaceId, planHere ? meId : null);
+  const planAvailable = planHere && (!activeSessionId || !sessionRoster.error) && !!personalPlan?.enabled && personalPlan.connected;
+  const planOptions = planAvailable || planSelected ? [{ key: QWEN_CODING_PLAN.selector, label: planCopy.model,
+    sublabel: planAvailable ? planCopy.hint : planCopy.unavailable, available: planAvailable }] : [];
   useEffect(() => {
     if (planOwner && controller !== planOwner.controller) setPlanOwner(null);
   }, [controller, planOwner]);
@@ -3945,7 +3938,7 @@ function ViewerChatSurface({ workspaceId, meId }: { workspaceId: string; meId: s
               customSelectedKey={selectedPlan}
               onCustomSelect={(key) => {
                 if (key && editingMessageId) return;
-                setPlanOwner(controller && isPersonalPlan(key) ? { controller, selector: key } : null);
+                setPlanOwner(controller && key === QWEN_CODING_PLAN.selector ? { controller, selector: key } : null);
               }}
               plan={workspacePlan}
               researchMode={researchMode}

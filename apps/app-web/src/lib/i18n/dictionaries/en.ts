@@ -4646,6 +4646,7 @@ export const en = {
         saveError: "Could not save the profile. Try again.",
       },
       tokenPlan: {
+        description: "Connect this workspace, then choose Aliyun models under Tier routing.",
         title: "Aliyun Token Plan API key · Beijing", model: "Qwen 3.7 Plus · Token Plan (Beijing)",
         key: "Token Plan API key", replace: "Replace Token Plan API key", placeholder: "Paste your Beijing Token Plan API key (sk-sp-…)",
         unavailable: "Token Plan requires a connected account and one assistant in a private Chat. Choose another model for Research.",

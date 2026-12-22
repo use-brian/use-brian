@@ -20,7 +20,8 @@ export class CodingPlanRequestError extends Error {
 
 export async function codingPlanRequest(workspaceId: string, viewerId: string, action: "status" | "disconnect" | { apiKey: string }, plan: PersonalPlanSelector = QWEN_CODING_PLAN.selector) {
   const base = publicRuntimeConfig().apiUrl ?? "http://localhost:4000";
-  const response = await authFetch(`${base}/api/workspaces/${encodeURIComponent(workspaceId)}/me/${plan}?viewerId=${encodeURIComponent(viewerId)}`, {
+  const path = plan === QWEN_CODING_PLAN.selector ? `me/${plan}` : plan;
+  const response = await authFetch(`${base}/api/workspaces/${encodeURIComponent(workspaceId)}/${path}?viewerId=${encodeURIComponent(viewerId)}`, {
     cache: "no-store", redirect: "error",
     ...(typeof action === "string" ? { method: action === "status" ? "GET" : "DELETE" } : {
       method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ apiKey: action.apiKey }),

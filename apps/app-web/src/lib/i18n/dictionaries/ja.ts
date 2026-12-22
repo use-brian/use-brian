@@ -4440,6 +4440,7 @@ export const ja: Dictionary = {
         saveError: "プロファイルを保存できませんでした。もう一度お試しください。",
       },
       tokenPlan: {
+        description: "ワークスペースを接続し、ティアのルーティングで Aliyun モデルを選択します。",
         title: "Aliyun Token Plan API キー · 北京", model: "Qwen 3.7 Plus · Token Plan（北京）",
         key: "Token Plan API キー", replace: "Token Plan API キーを置き換える", placeholder: "北京の Token Plan API キーを貼り付け（sk-sp-…）",
         unavailable: "Token Plan は接続済みのアカウントと非公開チャットのアシスタント1人が必要です。リサーチには別のモデルを選択してください。",
