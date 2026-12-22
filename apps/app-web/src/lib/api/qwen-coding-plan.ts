@@ -5,7 +5,6 @@ import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 
 // Only this projection can enter the surface cache, even if the response changes.
 const status = z.object({ enabled: z.boolean(), connected: z.boolean() });
-export type CodingPlanStatus = z.infer<typeof status>;
 
 // Only fixed categories cross into the UI. Never display an upstream body,
 // unknown code, or exception message: any of them may contain a bearer.
