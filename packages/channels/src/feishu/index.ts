@@ -4,6 +4,8 @@ export { buildFeishuCard } from './card.js'
 export { feishuResourceRef, parseFeishuResourceRef } from './resource-ref.js'
 export type {
   FeishuApi,
+  FeishuText,
+  FeishuTranslations,
   FeishuBrand,
   FeishuCardAction,
   FeishuMention,

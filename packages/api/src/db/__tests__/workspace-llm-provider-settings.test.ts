@@ -9,7 +9,6 @@ vi.mock('../client.js', () => ({
 import {
   createDbWorkspaceLlmProviderSettingsStore,
   decryptApiKey,
-  encryptApiKey,
 } from '../workspace-llm-provider-settings.js'
 import { query, queryWithRLS } from '../client.js'
 
@@ -21,20 +20,12 @@ beforeEach(() => {
 })
 
 describe('[COMP:api/workspace-llm-provider-settings] Workspace LLM provider settings store', () => {
-  it('rejects new and previously misplaced subscription keys before Gemini can use them', async () => {
+  it.each([
+    'AIzaSyD-workspace-secret-key',
+    'sk-sp-fictional',
+  ])('round-trips an encrypted workspace key regardless of prefix (case %#)', async apiKey => {
     const key = randomBytes(32)
     const store = createDbWorkspaceLlmProviderSettingsStore(key)
-    const apiKey = ' sk-sp-fictional '
-    await expect(store.set({ actingUserId: 'user_1', workspaceId: 'workspace_1', apiKey })).rejects.toThrow('Expected a Gemini key')
-    expect(mockQueryWithRLS).not.toHaveBeenCalled()
-    mockQuery.mockResolvedValueOnce({ rows: [{ api_key_encrypted: encryptApiKey(apiKey, key) }] } as never)
-    await expect(store.getPlaintextKeySystem({ workspaceId: 'workspace_1' })).rejects.toThrow('Expected a Gemini key')
-  })
-
-  it('round-trips a stored encrypted key through the system decrypt accessor', async () => {
-    const key = randomBytes(32)
-    const store = createDbWorkspaceLlmProviderSettingsStore(key)
-    const apiKey = 'AIzaSyD-workspace-secret-key'
 
     mockQueryWithRLS.mockResolvedValueOnce({
       rows: [{

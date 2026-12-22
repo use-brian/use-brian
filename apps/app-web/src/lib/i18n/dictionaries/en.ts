@@ -12220,6 +12220,11 @@ export const en = {
         commands: "Bot commands",
         addOverride: "Assign an assistant to a chat",
         conversationId: "Conversation ID",
+        feishuSearch: "Search by member, group or chat ID",
+        feishuPrivate: "Private chat",
+        feishuGroup: "Group",
+        feishuLinkHint: "To appear by name, members need to link their Brian account in a private chat with this bot.",
+        feishuEmpty: "No matching chats.",
         useConversationId: "Use ID {id}",
       },
       deliveryAudience: {

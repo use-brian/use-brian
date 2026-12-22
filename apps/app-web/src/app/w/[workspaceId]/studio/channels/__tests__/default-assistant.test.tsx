@@ -11,6 +11,10 @@ import {
 import type { StudioAssistantSummary } from "@/lib/api/studio";
 import { ChannelDetail } from "../page-client";
 
+const { request } = vi.hoisted(() => ({ request: vi.fn() }));
+vi.mock("@/lib/auth-fetch", async (original) => ({
+  ...(await original<typeof import("@/lib/auth-fetch")>()), authFetch: request,
+}));
 vi.mock("@/components/channel-identity/channel-identity", () => ({ ChannelIdentityFooter: () => null }));
 vi.mock("@/contexts/workspace-context", async (original) => ({
   ...(await original<typeof import("@/contexts/workspace-context")>()),
@@ -56,11 +60,11 @@ afterEach(async () => {
   vi.clearAllMocks();
 });
 
-async function render(routes: ChannelAssistant[], directory = assistants, canManageRouting = true) {
+async function render(routes: ChannelAssistant[], directory = assistants, canManageRouting = true, current = channel) {
   await act(async () => {
     root.render(
       <I18nProvider locale="en" dict={en}>
-        <ChannelDetail workspaceId={channel.workspaceId} channel={channel}
+        <ChannelDetail workspaceId={current.workspaceId} channel={current}
           canManageRouting={canManageRouting} routing={routes} assistants={directory} myClearance="internal" canRename
           onUpdated={vi.fn()} onRoutingChanged={onRoutingChanged} onDeleted={vi.fn()} />
       </I18nProvider>,
@@ -121,10 +125,12 @@ it("requires a chat ID on the override form and never treats a blank as the defa
   }
   await fill(" ");
   expect(attach.disabled).toBe(true);
-  await fill(" chat-123 ");
-  vi.mocked(attachChannelAssistant).mockResolvedValueOnce({ ...override, assistantId: "beta" });
+  await fill("Sample Writer");
+  expect(attach.disabled).toBe(true);
+  await fill(" oc_manual ");
+  vi.mocked(attachChannelAssistant).mockResolvedValueOnce({ ...override, externalSurfaceId: "oc_manual", assistantId: "beta" });
   await act(async () => attach.click());
-  expect(attachChannelAssistant).toHaveBeenCalledExactlyOnceWith("workspace", "channel", "beta", "chat-123");
+  expect(attachChannelAssistant).toHaveBeenCalledExactlyOnceWith("workspace", "channel", "beta", "oc_manual");
   expect(picker(tr.add.defaultAssistantLabel).textContent).toContain("First");
 });
 
@@ -152,4 +158,95 @@ it("shows members only visible assignments, without default, model or override c
   await render([initial, override], assistants.slice(1), false);
   expect(host.textContent).not.toContain(tr.routingTitle);
   expect(host.innerHTML).not.toMatch(/First|alpha|chat-123/);
+});
+
+const seen = { isForum: false, topics: [], lastSeenAt: "", chatTitle: null };
+const linked: Channel = {
+  ...channel,
+  config: { seenChats: [
+    { ...seen, chatId: "oc_one", chatType: "p2p" },
+    { ...seen, chatId: "oc_two", chatType: "p2p" },
+    { ...seen, chatId: "oc_other", chatType: "p2p" },
+    { ...seen, chatId: "oc_group", chatType: "group", chatTitle: "Sample Room" },
+  ] },
+  feishuPrivateChats: [
+    { chatId: "oc_one", memberId: "member-a", name: "Sample Writer" },
+    { chatId: "oc_two", memberId: "member-b", name: "Sample Writer" },
+    { chatId: "oc_group", memberId: "member-c", name: "Not a DM" },
+    { chatId: "oc_unseen", memberId: "member-d", name: "Not observed" },
+  ],
+};
+const assigned = { ...override, externalSurfaceId: "oc_two" };
+
+async function openDestinations() {
+  const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="' + tr.detail.feishuSearch + '"]')!;
+  await act(async () => trigger.closest("details")!.querySelector("summary")!.click());
+  await act(async () => trigger.click());
+}
+async function search(query: string) {
+  const field = document.querySelector<HTMLInputElement>('input[placeholder="' + tr.detail.feishuSearch + '"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, query);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  return [...document.querySelectorAll<HTMLElement>('[role="option"]')];
+}
+function attachButton() {
+  return [...host.querySelectorAll("button")].find((el) => el.textContent === tr.attachSubmit)!;
+}
+
+it("selects a linked Feishu member by name, posts the specific chat and member, and labels saved routes", async () => {
+  await render([], assistants, true, linked);
+  await openDestinations();
+  expect(host.textContent).toContain(tr.detail.feishuLinkHint);
+  expect(document.body.textContent).toContain(tr.detail.feishuGroup);
+  expect(document.body.textContent).toContain("Sample Room");
+  expect(document.body.textContent).toContain("oc_other");
+  expect(document.body.innerHTML).not.toMatch(/Not a DM|Not observed|member-[a-d]/);
+  expect((await search("two")).map((item) => item.textContent)).toEqual([expect.stringContaining("Sample Writer")]);
+  expect(await search("oc_two")).toHaveLength(1);
+  const matches = await search("wri");
+  expect(matches).toHaveLength(2);
+  expect(matches.every((el) => el.textContent?.includes(tr.detail.feishuPrivate))).toBe(true);
+  expect(new Set(matches.map((el) => el.textContent)).size).toBe(2);
+  const option = matches.find((el) => el.textContent?.includes("oc_two"))!;
+  await act(async () => option.click());
+  await choose(tr.chatOverrides, "First");
+  const actual = await vi.importActual<typeof import("@/lib/api/channels")>("@/lib/api/channels");
+  vi.mocked(attachChannelAssistant).mockImplementationOnce(actual.attachChannelAssistant);
+  request.mockResolvedValueOnce(Response.json({ assistant: assigned }));
+  await act(async () => attachButton().click());
+  expect(request).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("/channels/channel/assistants"), expect.objectContaining({
+    method: "POST",
+    body: JSON.stringify({ assistantId: "alpha", externalSurfaceId: "oc_two", feishuMemberId: "member-b" }),
+  }));
+  await render([assigned], assistants, true, linked);
+  expect(host.querySelector('[title="Sample Writer"]')).not.toBeNull();
+  await render([assigned], assistants, false, linked);
+  expect(document.body.innerHTML).not.toMatch(/Sample Writer|member-b/);
+  expect(host.textContent).not.toContain(tr.detail.feishuLinkHint);
+});
+
+it("invalidates a selected private chat when the linked account changes", async () => {
+  await render([], assistants, true, linked);
+  await openDestinations();
+  const [match] = await search("Writer");
+  await act(async () => match!.click());
+  await choose(tr.chatOverrides, "First");
+  expect(attachButton().disabled).toBe(false);
+  await render([], assistants, true, { ...linked, feishuPrivateChats: [] });
+  expect(attachButton().disabled).toBe(true);
+  expect(host.innerHTML).not.toContain("Sample Writer");
+  expect(attachChannelAssistant).not.toHaveBeenCalled();
+});
+
+it("accepts an exact Feishu ID without turning unsuccessful name searches into routes", async () => {
+  await render([], assistants, true, linked);
+  await openDestinations();
+  expect(await search("Missing member")).toHaveLength(0);
+  const [manual] = await search("oc_manual");
+  await act(async () => manual!.click());
+  await choose(tr.chatOverrides, "First");
+  await act(async () => attachButton().click());
+  expect(attachChannelAssistant).toHaveBeenCalledExactlyOnceWith("workspace", "channel", "alpha", "oc_manual");
 });

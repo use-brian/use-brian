@@ -11973,6 +11973,11 @@ export const ja: Dictionary = {
         commands: "ボットコマンド",
         addOverride: "会話にアシスタントを割り当てる",
         conversationId: "会話 ID",
+        feishuSearch: "メンバー、グループ、チャット ID で検索",
+        feishuPrivate: "個人チャット",
+        feishuGroup: "グループ",
+        feishuLinkHint: "名前で検索するには、メンバーがこのボットとの個人チャットで Brian アカウントを連携する必要があります。",
+        feishuEmpty: "該当するチャットはありません。",
         useConversationId: "ID {id} を使用",
       },
       deliveryAudience: {

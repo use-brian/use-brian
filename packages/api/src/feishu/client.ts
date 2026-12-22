@@ -10,9 +10,11 @@
 
 import { createLarkChannel, LarkChannelError } from '@larksuite/channel'
 import { z } from 'zod'
+import { mapText, richPost as renderPost } from './presentation.js'
 import type {
   FeishuApi,
   FeishuBrand,
+  FeishuText,
   FeishuSendInput,
   FeishuSendOptions,
 } from '@use-brian/channels'
@@ -35,8 +37,6 @@ export type FeishuAppCredentialsInput = {
 type SdkChannel = {
   send(to: string, input: FeishuSendInput | { cardId: string }, opts?: FeishuSendOptions): Promise<{ messageId: string }>
   editMessage(messageId: string, text: string): Promise<void>
-  updateCard(messageId: string, card: object): Promise<void>
-  recallMessage(messageId: string): Promise<void>
   addReaction(messageId: string, emojiType: string): Promise<string>
   removeReactionByEmoji(messageId: string, emojiType: string): Promise<boolean>
   fetchMessage(messageId: string): Promise<{ chatId: string } | undefined>
@@ -47,10 +47,14 @@ type SdkChannel = {
   ): Promise<{ buffer: Buffer; contentType?: string }>
   rawClient: {
     httpInstance?: FeishuHttpInstance
-    im: { v1: { message: { update(input: {
-      path: { message_id: string }
-      data: { msg_type: 'post'; content: string }
-    }): Promise<{ code?: number; msg?: string; log_id?: string }> } } }
+    im: { v1: { message: {
+      delete(input: { path: { message_id: string } }): Promise<{ code?: number }>
+      patch(input: { path: { message_id: string }; data: { content: string } }): Promise<{ code?: number }>
+      update(input: {
+        path: { message_id: string }
+        data: { msg_type: 'post'; content: string }
+      }): Promise<{ code?: number; msg?: string; log_id?: string }>
+    } } }
     request(input: { url: string; method: 'GET' | 'POST' | 'PUT'; data?: unknown }): Promise<unknown>
   }
 }
@@ -312,19 +316,21 @@ function makeChannel(
 }
 
 /** CardKit 2.0 body used for both the streaming and finalized entity. */
-function turnCard(text: string, streaming: boolean): object {
+function turnCard(text: FeishuText, streaming: boolean): object {
+  const content = typeof text === 'string' ? text : text.en_us
+  const preview = (value: string) => value.replace(/\s+/g, ' ').slice(0, 100)
   return {
     schema: '2.0',
     config: {
       streaming_mode: streaming,
-      summary: { content: text.replace(/\s+/g, ' ').slice(0, 100) },
+      summary: { content: preview(content), ...(typeof text !== 'string' && { i18n_content: mapText(text, preview) }) },
       ...(streaming ? { streaming_config: {
         print_frequency_ms: { default: 50 },
         print_step: { default: 2 },
         print_strategy: 'fast',
       } } : {}),
     },
-    body: { elements: [{ tag: 'markdown', element_id: 'turn', content: text }] },
+    body: { elements: [{ tag: 'markdown', element_id: 'turn', content, ...(typeof text !== 'string' && { i18n_content: text }) }] },
   }
 }
 
@@ -383,6 +389,24 @@ export function createFeishuApi(
       return result.data
     })
   }
+  // The SDK convenience methods discard provider codes, including a refused
+  // recall. Read the response so the caller can disable the controls instead.
+  function mutateMessage(operation: string, send: () => Promise<{ code?: number }>) {
+    const endpoint = '/open-apis/im/v1/messages/:message_id'
+    return callFeishuSdk(operation, endpoint, async () => {
+      const result = await send()
+      if (result.code != null && result.code !== 0) {
+        throw new FeishuApiError({ response: { data: result } }, operation, endpoint)
+      }
+    })
+  }
+  async function replaceCard(cardId: string, text: FeishuText, sequence: number, streaming: boolean) {
+    await cardRequest(streaming ? 'update_streaming_card' : 'finish_streaming_card', '/open-apis/cardkit/v1/cards/:card_id',
+      `/open-apis/cardkit/v1/cards/${encodeURIComponent(cardId)}`, 'PUT', {
+        card: { type: 'card_json', data: JSON.stringify(turnCard(text, streaming)) },
+        sequence, uuid: `turn_${cardId}_${sequence}`,
+      })
+  }
   return {
     streamingCards: {
       async open(to, text, opts) {
@@ -397,17 +421,15 @@ export function createFeishuApi(
         return { cardId: data.card_id, messageId: sent.messageId }
       },
       async update(cardId, text, sequence) {
+        // The typewriter endpoint accepts only a single string.
+        if (typeof text !== 'string') return replaceCard(cardId, text, sequence, true)
         await cardRequest('stream_card_text', '/open-apis/cardkit/v1/cards/:card_id/elements/:element_id/content',
           `/open-apis/cardkit/v1/cards/${encodeURIComponent(cardId)}/elements/turn/content`, 'PUT', {
             content: text, sequence, uuid: `turn_${cardId}_${sequence}`,
           })
       },
       async finish(cardId, text, sequence) {
-        await cardRequest('finish_streaming_card', '/open-apis/cardkit/v1/cards/:card_id',
-          `/open-apis/cardkit/v1/cards/${encodeURIComponent(cardId)}`, 'PUT', {
-            card: { type: 'card_json', data: JSON.stringify(turnCard(text, false)) },
-            sequence, uuid: `turn_${cardId}_${sequence}`,
-          })
+        return replaceCard(cardId, text, sequence, false)
       },
     },
     send(to, input, opts) {
@@ -424,35 +446,18 @@ export function createFeishuApi(
       )
     },
     editPost(messageId, markdown) {
-      return callFeishuSdk('edit_post', '/open-apis/im/v1/messages/:message_id', async () => {
-        const result = await channel.rawClient.im.v1.message.update({
-          path: { message_id: messageId },
-          data: {
-            msg_type: 'post',
-            content: JSON.stringify({
-              zh_cn: { title: '', content: [[{ tag: 'md', text: markdown }]] },
-            }),
-          },
-        })
-        if (result.code != null && result.code !== 0) {
-          throw new FeishuApiError({ response: { data: result } },
-            'edit_post', '/open-apis/im/v1/messages/:message_id')
-        }
-      })
+      return mutateMessage('edit_post', () => channel.rawClient.im.v1.message.update({
+        path: { message_id: messageId },
+        data: { msg_type: 'post', content: JSON.stringify(renderPost(markdown)) },
+      }))
     },
     updateCard(messageId, card) {
-      return callFeishuSdk(
-        'update_card',
-        '/open-apis/im/v1/messages/:message_id',
-        () => channel.updateCard(messageId, card),
-      )
+      return mutateMessage('update_card', () => channel.rawClient.im.v1.message.patch({
+        path: { message_id: messageId }, data: { content: JSON.stringify(card) },
+      }))
     },
     recallMessage(messageId) {
-      return callFeishuSdk(
-        'recall_message',
-        '/open-apis/im/v1/messages/:message_id',
-        () => channel.recallMessage(messageId),
-      )
+      return mutateMessage('recall_message', () => channel.rawClient.im.v1.message.delete({ path: { message_id: messageId } }))
     },
     addReaction(messageId, emojiType) {
       return callFeishuSdk(

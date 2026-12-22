@@ -21,11 +21,12 @@ type Entry = {
   owner: Owner
   expiresAt: number
   delivery?: SchedulerConfirmationDelivery
+  onDispose?: () => Promise<void>
 }
 const registry = new Map<string, Entry>()
 
 export function registerSchedulerResolver(toolCallId: string, resolver: ConfirmationResolver, owner: Owner = {}): void {
-  for (const [id, entry] of registry) if (entry.expiresAt <= Date.now()) registry.delete(id)
+  for (const [id, entry] of registry) if (entry.expiresAt <= Date.now()) unregisterSchedulerResolver(id)
   registry.set(toolCallId, { resolver, owner: { ...owner }, expiresAt: Date.now() + 300_000 })
 }
 
@@ -34,7 +35,7 @@ export function registerSchedulerResolver(toolCallId: string, resolver: Confirma
  * Attach before sending; clear on failure and add the posted message ID after.
  */
 export function bindSchedulerConfirmationDelivery(toolCallId: string,
-  delivery: Omit<SchedulerConfirmationDelivery, 'userId'>, allowPersistentApproval: boolean,
+  delivery: Omit<SchedulerConfirmationDelivery, 'userId'>, allowPersistentApproval: boolean, onDispose?: () => Promise<void>,
 ): boolean {
   const entry = registry.get(toolCallId)
   if (!entry || !entry.owner.userId || entry.expiresAt <= Date.now()
@@ -44,6 +45,7 @@ export function bindSchedulerConfirmationDelivery(toolCallId: string,
     || (entry.owner.assistantId && entry.owner.assistantId !== delivery.assistantId)) return false
   entry.delivery = { ...delivery, userId: entry.owner.userId }
   entry.owner.allowPersistentApproval = allowPersistentApproval
+  entry.onDispose = onDispose
   return true
 }
 export function clearSchedulerConfirmationDelivery(toolCallId: string): void {
@@ -103,8 +105,12 @@ export function tryResolveSchedulerConfirmation(toolCallId: string, decision: Co
     if (guard.channelId !== undefined && guard.channelId !== (entry.delivery?.channelId ?? entry.owner.channelId)) return false
   }
   if ((decision === 'always_allow' || decision === 'always_deny') && entry.owner.allowPersistentApproval !== true) return false
-  registry.delete(toolCallId) // claim before resuming (including synchronous re-entrancy)
+  unregisterSchedulerResolver(toolCallId) // claim before resuming (including synchronous re-entrancy)
   entry.resolver.resolve(toolCallId, decision)
   return true
 }
-export function unregisterSchedulerResolver(toolCallId: string): void { registry.delete(toolCallId) }
+export function unregisterSchedulerResolver(toolCallId: string): void {
+  const cleanup = registry.get(toolCallId)?.onDispose
+  registry.delete(toolCallId)
+  if (cleanup) void Promise.resolve().then(cleanup).catch(() => console.warn('[scheduler] confirmation cleanup failed'))
+}

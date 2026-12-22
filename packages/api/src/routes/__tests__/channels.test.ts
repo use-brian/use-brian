@@ -4,6 +4,7 @@ import { createTestApp } from './helpers.js'
 
 vi.mock('../../db/channels-store.js', () => ({
   listChannelsForWorkspace: vi.fn(),
+  listFeishuPrivateChatsForRouting: vi.fn(),
   getChannelForUser: vi.fn(),
   updateChannel: vi.fn(),
   deleteChannel: vi.fn(),
@@ -65,6 +66,7 @@ vi.mock('../../whatsapp/cloud-managed-groups-client.js', () => ({
 
 import {
   listChannelsForWorkspace,
+  listFeishuPrivateChatsForRouting,
   getChannelForUser,
   updateChannel,
   deleteChannel,
@@ -460,6 +462,54 @@ describe('[COMP:api/channels-route] PATCH channel', () => {
 })
 
 describe('[COMP:api/channels-route] channel assistants', () => {
+  const privateChat = { channelId: 'chan-1', chatId: 'oc_dm', name: 'Fixture member', memberId: 'd3a250f7-08b8-48c2-a141-83d79002536f' }
+
+  it('projects private names for routing admins only, without mutating shared config', async () => {
+    const channel = makeChannel({ channelType: 'feishu' })
+    const config = { seenChats: [{ chatId: 'oc_dm', chatTitle: null, chatType: 'p2p' }] }
+    const integrationStore = {
+      listForWorkspace: vi.fn().mockResolvedValue([makeIntegration({ channelType: 'feishu', config })]),
+    } as unknown as ChannelIntegrationStore
+    vi.mocked(listChannelsForWorkspace).mockResolvedValue([channel])
+    vi.mocked(getChannelForUser).mockResolvedValue(channel)
+    vi.mocked(listFeishuPrivateChatsForRouting).mockResolvedValue([privateChat])
+    const url = '/api/workspaces/ws-1/channels'
+    const admin = request(buildApp({ integrationStore }))
+    const res = await admin.get(url).expect(200)
+    expect(res.body.channels[0].feishuPrivateChats).toEqual([{
+      chatId: 'oc_dm', name: 'Fixture member', memberId: privateChat.memberId,
+    }])
+    expect((await admin.get(url + '/chan-1')).body.channel).toEqual(res.body.channels[0])
+    expect(config.seenChats[0].chatTitle).toBeNull()
+    const member = await request(buildApp({ integrationStore, role: 'member' })).get(url).expect(200)
+    expect(member.body.channels[0]).not.toHaveProperty('feishuPrivateChats')
+    expect(member.text).not.toContain(privateChat.name)
+    expect(listFeishuPrivateChatsForRouting).toHaveBeenCalledTimes(2)
+  })
+
+  it('saves the verified chat ID and refuses a stale selection without falling back to the default', async () => {
+    const url = '/api/workspaces/ws-1/channels/chan-1/assistants'
+    vi.mocked(getChannelForUser).mockResolvedValue(makeChannel({ channelType: 'feishu' }))
+    vi.mocked(listFeishuPrivateChatsForRouting).mockResolvedValue([privateChat])
+    const body = { assistantId: ASSISTANT_UUID, externalSurfaceId: 'oc_dm', feishuMemberId: privateChat.memberId }
+    const client = request(buildApp())
+    await client.post(url).send({ ...body, externalSurfaceId: null }).expect(409)
+    await client.post(url).send({ ...body, externalSurfaceId: 'oc_other' }).expect(409)
+    await client.post(url).send({ ...body, feishuMemberId: ASSISTANT_UUID }).expect(409)
+    vi.mocked(listFeishuPrivateChatsForRouting).mockResolvedValueOnce([])
+    await client.post(url).send(body).expect(409)
+    expect(attachAssistant).not.toHaveBeenCalled()
+    vi.mocked(attachAssistant).mockResolvedValue({
+      id: 'ca-1', channelId: 'chan-1', assistantId: ASSISTANT_UUID, externalSurfaceId: 'oc_dm',
+      modelAlias: 'standard', createdAt: new Date(),
+    })
+    await client.post(url).send(body).expect(200)
+    expect(listFeishuPrivateChatsForRouting).toHaveBeenCalledWith('user-1', 'ws-1', ['chan-1'], ASSISTANT_UUID)
+    expect(attachAssistant).toHaveBeenCalledWith('user-1', {
+      assistantId: ASSISTANT_UUID, channelId: 'chan-1', externalSurfaceId: 'oc_dm',
+    })
+  })
+
   it('denies member routing changes before looking up a potentially hidden assignment', async () => {
     const url = '/api/workspaces/ws-1/channels/chan-1/assistants'
     const client = request(buildApp({ role: 'member' }))
