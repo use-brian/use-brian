@@ -17,7 +17,7 @@ import {
   CustomLlmEncryptionKeyRequiredError,
 } from '../workspace-custom-llm-endpoints.js'
 import { createWorkspaceModelDefaultsStore } from '../workspace-model-defaults-store.js'
-import { decryptApiKey } from '../workspace-llm-provider-settings.js'
+import { decryptApiKey, encryptApiKey } from '../workspace-llm-provider-settings.js'
 
 const mockQuery = vi.mocked(query)
 const mockQueryWithRLS = vi.mocked(queryWithRLS)
@@ -130,6 +130,20 @@ describe('[COMP:api/custom-llm-endpoints] custom connection/profile store', () =
     expect(decryptApiKey(endpointParams[4] as Buffer, key)).toBe('private-token-1234')
     expect(result).toMatchObject({ name: endpointRow.name, profiles: [profileRow] })
     expect(JSON.stringify(result)).not.toContain('private-token-1234')
+  })
+
+  it('rejects misplaced subscription credentials on create and both legacy runtime reads', async () => {
+    const key = randomBytes(32)
+    const store = createDbWorkspaceCustomLlmEndpointStore(key)
+    const apiKey = 'sk-sp-fictional'
+    const row = { ...profileRow, ...endpointRow, apiKeyEncrypted: encryptApiKey(apiKey, key) }
+    await expect(store.create({ actingUserId: 'user-1', workspaceId, input: {
+      ...profileRow, supportsTools: true, baseUrl: row.baseUrl, apiKey,
+    } })).rejects.toThrow('Invalid credential')
+    expect(mockGetAppPool).not.toHaveBeenCalled()
+    mockQuery.mockResolvedValueOnce({ rows: [row] } as never).mockResolvedValueOnce({ rows: [row] } as never)
+    await expect(store.getEndpointRuntimeSystem({ workspaceId, endpointId: row.id })).rejects.toThrow('Invalid credential')
+    await expect(store.getRuntimeSystem({ workspaceId, profileId: row.id })).rejects.toThrow('Invalid credential')
   })
 
   it('allows a no-auth connection without an encryption key', async () => {

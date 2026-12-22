@@ -14,6 +14,7 @@ import {
 } from '@use-brian/agent-runtime/providers/wrap-endpoint-fallback.js'
 import { wrapProvider } from '@use-brian/agent-runtime/providers/wrappers.js'
 import { canRouteManagedModel, registryRow, type ChatTierKey } from '@use-brian/shared/model-registry'
+import { isSubscriptionKey, validWorkspaceCredential } from './qwen-plan-credentials.js'
 import { deploymentCapabilities } from './edition.js'
 import type {
   WorkspaceCustomLlmProfileRuntime,
@@ -106,8 +107,13 @@ function providerFor(
   fetchFn: typeof fetch = fetch,
   supportsVision = false,
 ): LLMProvider {
+  if (!validWorkspaceCredential(profile.baseUrl, profile.apiKey)) {
+    throw new CustomLlmProbeError('endpoint_auth_failed', 'Invalid credential for this endpoint')
+  }
   const recordedModel = customLlmAlias(profile.profileId)
+  const subscription = isSubscriptionKey(profile.apiKey)
   const usageCompatibleFetch: typeof fetch = async (input, init) => {
+    if (subscription) init = { ...init, redirect: 'error' }
     const response = await fetchFn(input, init)
     if (response.status !== 400 || typeof init?.body !== 'string') return response
     try {
@@ -136,6 +142,7 @@ function providerFor(
     // of posting bytes an endpoint may reject or silently drop.
     supportsVision,
     includeErrorDetail: false,
+    redactDiagnostics: subscription ? 'quota-only' : false,
   })
 }
 
@@ -154,15 +161,25 @@ export async function probeCustomLlmEndpoint(
 ): Promise<{ supportsTools: true; supportsVision: boolean; verifiedAt: Date }> {
   const networkPolicy = options?.networkPolicy ?? 'private-network'
   const baseUrl = normalizeCustomLlmBaseUrl(input.baseUrl, networkPolicy)
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), options?.timeoutMs ?? 30_000)
   const provider = providerFor(
     { ...input, baseUrl, profileId: '00000000-0000-4000-8000-000000000000' },
     options?.fetchFn ?? (networkPolicy === 'public-only' ? createPublicCustomLlmFetch() : fetch),
   )
+  await probeStreamingTools(provider, options?.timeoutMs)
+  return {
+    supportsTools: true,
+    supportsVision: await probeCustomLlmVision(input, options),
+    verifiedAt: new Date(),
+  }
+}
+
+export async function probeStreamingTools(provider: LLMProvider, timeoutMs = 30_000, disableThinking = false): Promise<void> {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), timeoutMs)
   let toolName = ''
   let toolInput = ''
   let ended = false
+  let calls = 0
 
   try {
     for await (const chunk of provider.stream({
@@ -179,9 +196,10 @@ export async function probeCustomLlmEndpoint(
         },
       }],
       maxTokens: 128,
+      ...(disableThinking ? { thinkingLevel: 'low' as const } : {}),
       signal: controller.signal,
     })) {
-      if (chunk.type === 'tool_use_start') toolName = chunk.name
+      if (chunk.type === 'tool_use_start') { toolName = chunk.name; calls++ }
       if (chunk.type === 'tool_use_delta') toolInput += chunk.input
       if (chunk.type === 'tool_use_end') ended = true
     }
@@ -209,19 +227,15 @@ export async function probeCustomLlmEndpoint(
     clearTimeout(timeout)
   }
 
-  if (!ended || toolName !== 'connectionCheck') {
+  if (!ended || calls !== 1 || toolName !== 'connectionCheck') {
     throw new CustomLlmProbeError('endpoint_tools_unsupported', 'The endpoint did not return the required streamed tool call')
   }
   try {
     const parsed = JSON.parse(toolInput) as { ok?: unknown }
     if (parsed.ok !== true) throw new Error('ok was not true')
-  } catch (err) {
-    throw new CustomLlmProbeError('endpoint_invalid_response', 'The endpoint returned invalid tool-call arguments', 422, { cause: err })
-  }
-  return {
-    supportsTools: true,
-    supportsVision: await probeCustomLlmVision(input, options),
-    verifiedAt: new Date(),
+  } catch {
+    // JSON parse errors can quote arbitrary upstream text, including a reflected bearer.
+    throw new CustomLlmProbeError('endpoint_invalid_response', 'The endpoint returned invalid tool-call arguments')
   }
 }
 
@@ -264,6 +278,7 @@ export async function probeCustomLlmVision(
   let baseUrl: string
   try {
     baseUrl = normalizeCustomLlmBaseUrl(input.baseUrl, networkPolicy)
+    if (!validWorkspaceCredential(baseUrl, input.apiKey)) return false
   } catch {
     return false
   }
@@ -602,7 +617,9 @@ export function createWorkspaceCustomLlmResolver(
     }
     const quotaFallback = target && target.workspaceId === workspaceId &&
       target.id === selectedProfile.quotaFallbackProfileId && target.endpointId !== selectedProfile.endpointId &&
-      target.supportsTools && target.verifiedAt &&
+      target.supportsTools && target.verifiedAt && validWorkspaceCredential(target.baseUrl, target.apiKey) &&
+      !!target.apiKey?.trim() && !!selectedProfile.apiKey?.trim() && target.apiKey.trim() !== selectedProfile.apiKey.trim() &&
+      !isSubscriptionKey(target.apiKey) &&
       target.modelId === selectedProfile.modelId && (!selectedProfile.supportsVision || target.supportsVision)
       ? buildProfileProvider(target) : undefined
     const fallbackState: CustomLlmFallbackState = {

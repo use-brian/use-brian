@@ -9,9 +9,11 @@ import {
   probeCustomLlmVision,
   turnHasInlineImage,
 } from '../custom-llm-runtime.js'
-import type { WorkspaceCustomLlmEndpointStore } from '../db/workspace-custom-llm-endpoints.js'
+import type { WorkspaceCustomLlmEndpointStore, WorkspaceCustomLlmProfileRuntime } from '../db/workspace-custom-llm-endpoints.js'
 import type { LLMProvider, ProviderRequest } from '@use-brian/agent-runtime/providers/types.js'
-import { MutableProviderAvailability } from '@use-brian/shared/model-registry'
+import { MutableProviderAvailability, ALIYUN_TOKEN_PLAN, QWEN_CODING_PLAN, type PersonalPlanSelector } from '@use-brian/shared/model-registry'
+import { assertDeploymentKey, codingPlanBaseUrl, deploymentCredentialPool } from '../qwen-plan-credentials.js'
+import { createCodingPlan } from '../qwen-coding-plan.js'
 import { resolveChatModelSelection } from '../model-resolution.js'
 
 function toolSse(): Response {
@@ -572,7 +574,7 @@ describe('[COMP:api/custom-llm-endpoints] image turn routing policy', () => {
 // owner reads is written, and that the platform provider is only reachable
 // with consent.
 
-function fallbackRuntime(overrides: Record<string, unknown> = {}) {
+function fallbackRuntime(overrides: Partial<WorkspaceCustomLlmProfileRuntime> = {}): WorkspaceCustomLlmProfileRuntime {
   const endpointId = '00000000-0000-4000-8000-000000000031'
   return {
     id: endpointId,
@@ -616,6 +618,129 @@ async function drain(stream: AsyncIterable<{ type: string }>): Promise<string[]>
   return seen
 }
 
+describe('[COMP:api/custom-llm-endpoints] personal Coding Plan', () => {
+  const owner = { workspaceId: 'workspace', userId: 'member' }
+  const key = 'sk-sp-fictional'
+  const request: ProviderRequest = { model: QWEN_CODING_PLAN.selector, systemPrompt: '', messages: [{ role: 'user', content: 'hi' }] }
+  function setup(selector: PersonalPlanSelector = QWEN_CODING_PLAN.selector) {
+    const fetchFn = vi.fn<typeof fetch>()
+    const store = { plan: selector, load: vi.fn().mockResolvedValue(key), connected: vi.fn(), save: vi.fn(), remove: vi.fn() }
+    return { fetchFn, store, plan: createCodingPlan(store, { fetchFn }) }
+  }
+
+  it.each([
+    [QWEN_CODING_PLAN.selector, 'https://coding-intl.dashscope.aliyuncs.com/v1'],
+    [ALIYUN_TOKEN_PLAN.selector, 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'],
+  ] as const)('requires streamed tools before replace; pins %s endpoint, redirect policy, wire and accounting model', async (selector, base) => {
+    const { fetchFn, store, plan } = setup(selector)
+    store.load.mockResolvedValueOnce(null)
+    expect(await plan.resolve(owner)).toBeNull()
+    fetchFn.mockResolvedValueOnce(toolSse()).mockResolvedValueOnce(textSse()).mockResolvedValueOnce(textSse())
+    await plan.connect(owner, key)
+    await expect(plan.connect(owner, key + '-replacement')).rejects.toThrow()
+    expect(store.save).toHaveBeenCalledExactlyOnceWith(owner, key)
+    expect(JSON.parse(String(fetchFn.mock.calls[0]![1]?.body))).toMatchObject({ enable_thinking: false })
+    const model = await plan.resolve(owner)
+    const starts = []
+    for await (const chunk of model!.stream({ ...request, model: selector })) if (chunk.type === 'message_start') starts.push(chunk.model)
+    expect(starts).toEqual([selector])
+    for (const [url, init] of fetchFn.mock.calls) {
+      expect(url).toBe(`${base}/chat/completions`)
+      expect(init?.redirect).toBe('error')
+      expect(JSON.parse(String(init?.body))).toMatchObject({ model: QWEN_CODING_PLAN.model, stream: true })
+    }
+    expect(new Headers(fetchFn.mock.calls[2]![1]?.headers).get('authorization')).toBe(`Bearer ${key}`)
+  })
+
+  it('does not replace a key after an interrupted, duplicated or malformed verification call', async () => {
+    const { fetchFn, store, plan } = setup()
+    const call = { index: 0, id: 'probe', function: { name: 'connectionCheck', arguments: '{"ok":true}' } }
+    const frame = (calls: object[], finish_reason?: string) =>
+      `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: calls }, finish_reason }] })}\n\n`
+    for (const data of [frame([call]), frame([call], 'length'), frame([call]) + `data: {"error":"${key}"}\n\n`,
+      frame([call, { ...call, index: 1, id: 'duplicate', function: { ...call.function, arguments: '' } }], 'tool_calls'),
+      frame([call]) + `data: ${key}\n\n` + frame([], 'tool_calls'),
+      frame([call], 'tool_calls') + `data: ${key}`,
+      frame([call], 'tool_calls') + frame([call], 'tool_calls'),
+      frame([call, { ...call, id: 'duplicate', function: { name: 'connectionCheck' } }], 'tool_calls'),
+      frame([call, { index: 1, function: { arguments: '' } }], 'tool_calls'),
+      frame([{ ...call, index: undefined }], 'tool_calls'),
+      frame([{ ...call, function: { ...call.function, arguments: key } }], 'tool_calls')]) {
+      fetchFn.mockResolvedValueOnce(new Response(data))
+      const failure = await plan.connect(owner, key).catch((err: Error) => err)
+      expect(failure).toBeInstanceOf(Error)
+      expect(String((failure as Error).cause)).not.toContain(key)
+    }
+    expect(store.save).not.toHaveBeenCalled()
+  })
+
+  it('discards transport diagnostics and invalid usage without retrying the request', async () => {
+    const { fetchFn, plan } = setup()
+    const model = (await plan.resolve(owner))!
+    fetchFn.mockRejectedValueOnce(new Error(key, { cause: key }))
+      .mockResolvedValueOnce(new Response(new ReadableStream({ start(controller) { controller.error(new Error(key)) } })))
+      .mockResolvedValueOnce(new Response(`data: {"usage":{"completion_tokens":"${key}"}}\n\n`))
+    for (const reason of ['request failed', 'stream read failed', 'invalid token usage']) {
+      const failure = await drain(model.stream(request)).catch((err: Error) => err)
+      expect(String(failure)).toContain(reason)
+      expect(String(failure)).not.toContain(key)
+      expect((failure as Error).cause).toBeUndefined()
+    }
+    expect(fetchFn).toHaveBeenCalledTimes(3)
+  })
+
+  it('never falls back on subscription quota or leaks reflected errors in HTTP/SSE diagnostics', async () => {
+    const { fetchFn, plan } = setup()
+    const error = { message: `week allocated quota exceeded ${key}`, code: key }
+    fetchFn.mockResolvedValueOnce(Response.json({ error }, { status: 429 }))
+      .mockResolvedValueOnce(new Response(`data: ${JSON.stringify({ error })}\n\n`))
+      .mockResolvedValueOnce(new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: 'partial' } }] })}\n\ndata: ${JSON.stringify({ error })}\n\n`))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const logError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const model = (await plan.resolve(owner))!
+      for (const [reason, cause] of [['HTTP 429', undefined], ['error', 'redacted']] as const) {
+        const failure = await drain(model.stream(request)).catch((err: Error) => err)
+        expect(failure).toBeInstanceOf(Error)
+        expect(String(failure)).toContain(reason)
+        expect(String(failure)).not.toContain(key)
+        expect((failure as Error).cause).toBe(cause)
+      }
+      expect(await drain(model.stream(request))).toContain('text_delta')
+      expect(logError).toHaveBeenCalledTimes(2)
+      expect(JSON.stringify([warn.mock.calls, logError.mock.calls])).not.toContain(key)
+      expect(fetchFn).toHaveBeenCalledTimes(3)
+    } finally { warn.mockRestore(); logError.mockRestore() }
+  })
+})
+
+describe('[COMP:api/custom-llm-endpoints] subscription credential boundaries', () => {
+  const key = 'sk-sp-fictional'
+  it('checks deployment keys and rotated credentials on every lease', async () => {
+    const lease = { credentialId: 'one', provider: 'dashscope', source: 'managed' as const, secret: 'sk-normal', recordSpend: vi.fn() }
+    const resolve = vi.fn().mockResolvedValueOnce(lease).mockResolvedValueOnce({ ...lease, secret: key })
+    const pool = deploymentCredentialPool({ resolve })!
+    expect(() => assertDeploymentKey(` ${key} `)).toThrow('deployment provider key')
+    await expect(pool.resolve('dashscope', key)).rejects.toThrow('deployment provider key')
+    expect(resolve).not.toHaveBeenCalled()
+    await expect(pool.resolve('dashscope')).resolves.toBe(lease)
+    await expect(pool.resolve('dashscope')).rejects.toThrow('deployment provider key')
+  })
+
+  it('blocks direct probes and legacy primary profiles without contacting an endpoint', async () => {
+    const profile = fallbackRuntime({ apiKey: key })
+    const fetchFn = vi.fn<typeof fetch>()
+    const input = { baseUrl: profile.baseUrl, apiKey: key, modelId: profile.modelId }
+    await expect(probeCustomLlmEndpoint(input, { fetchFn })).rejects.toMatchObject({ code: 'endpoint_auth_failed' })
+    await expect(probeCustomLlmVision(input, { fetchFn })).resolves.toBe(false)
+    const store = { getRuntimeSystem: vi.fn().mockResolvedValue(profile) } as unknown as WorkspaceCustomLlmEndpointStore
+    await expect(createWorkspaceCustomLlmResolver(store, { fetchFn })({
+      workspaceId: profile.workspaceId, requestedModel: customLlmAlias(profile.id),
+    })).rejects.toMatchObject({ code: 'endpoint_auth_failed' })
+    expect(fetchFn).not.toHaveBeenCalled()
+  })
+})
+
 describe('[COMP:api/custom-llm-endpoints] subscription quota fallback', () => {
   const paidId = '00000000-0000-4000-8000-000000000032'
   const primary = fallbackRuntime({ apiKey: 'plan', quotaFallbackProfileId: paidId })
@@ -652,6 +777,25 @@ describe('[COMP:api/custom-llm-endpoints] subscription quota fallback', () => {
     expect(route.fallback).toMatchObject({ used: false, quotaProfileId: paidId })
   })
 
+  it.each(['http', 'stream'])('preserves authorized workspace quota fallback with redacted %s failures', async kind => {
+    const key = 'sk-sp-fictional'
+    const error = { message: `month allocated quota exceeded ${key}` }
+    const store = { getRuntimeSystem: vi.fn().mockResolvedValueOnce({ ...primary, baseUrl: codingPlanBaseUrl, apiKey: key }).mockResolvedValueOnce(paid) }
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(kind === 'http' ? Response.json({ error }, { status: 429 })
+      : new Response(`data: ${JSON.stringify({ error })}\n\n`)).mockResolvedValueOnce(textSse())
+    const logger = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const route = await createWorkspaceCustomLlmResolver(store as unknown as WorkspaceCustomLlmEndpointStore, { fetchFn })({
+        workspaceId: primary.workspaceId, requestedModel: customLlmAlias(primary.id), allowFailureFallback: true,
+      })
+      await drain(route!.provider.stream(request))
+      expect(route!.fallback.quotaProfileId).toBe(paidId)
+      expect(fetchFn.mock.calls[0]![1]?.redirect).toBe('error')
+      expect(new Headers(fetchFn.mock.calls[1]![1]?.headers).get('authorization')).toBe('Bearer metered')
+      expect(JSON.stringify(logger.mock.calls)).not.toContain(key)
+    } finally { logger.mockRestore() }
+  })
+
   it('keeps the primary usable if backup credentials cannot be read', async () => {
     const fetchFn = vi.fn().mockResolvedValueOnce(textSse())
     const store = { getRuntimeSystem: vi.fn().mockResolvedValueOnce(primary).mockRejectedValueOnce(new Error('key unavailable')) }
@@ -684,7 +828,14 @@ describe('[COMP:api/custom-llm-endpoints] subscription quota fallback', () => {
   })
 
   it('does not use an incompatible target, run in background, or chain a failed backup', async () => {
-    for (const [enabled, backup, calls] of [[true, { ...paid, modelId: 'other' }, 1], [false, paid, 1], [true, paid, 2]] as const) {
+    for (const [enabled, backup, calls] of [
+      [true, { ...paid, modelId: 'other' }, 1],
+      [true, { ...paid, apiKey: 'sk-sp-fictional' }, 1],
+      [true, { ...paid, baseUrl: codingPlanBaseUrl, apiKey: 'sk-sp-other' }, 1],
+      [true, { ...paid, apiKey: ' plan ' }, 1],
+      [true, { ...paid, apiKey: null }, 1],
+      [false, paid, 1], [true, paid, 2],
+    ] as const) {
       const fetchFn = vi.fn().mockImplementation(() => quota('hour'))
       const route = await setup(fetchFn, enabled, backup)
       await expect(drain(route.provider.stream(request))).rejects.toThrow('HTTP 429')

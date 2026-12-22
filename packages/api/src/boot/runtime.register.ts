@@ -25,10 +25,13 @@ import {
 } from '@use-brian/core/embeddings/adapters.js'
 import type { MediaBackend } from '@use-brian/core/media/backend.js'
 import { providerVisionModelFor } from '../model-resolution.js'
+import { assertDeploymentKey, deploymentCredentialPool } from '../qwen-plan-credentials.js'
 import type { RuntimeScope } from './scope.js'
 
 export async function registerRuntime(scope: RuntimeScope) {
   const { ports, env, late } = scope
+  // Deployment credentials also feed embeddings, media and unattended work.
+  for (const key of [env.DASHSCOPE_API_KEY, env.GEMINI_API_KEY, env.ANTHROPIC_API_KEY]) assertDeploymentKey(key)
   // ════════════════════════════════════════════════════════════════
   // Shared infrastructure + stores
   // ════════════════════════════════════════════════════════════════
@@ -41,7 +44,7 @@ export async function registerRuntime(scope: RuntimeScope) {
   // DashScope host: international (Singapore) by default; override to the
   // Beijing endpoint for mainland China. Shared by Qwen chat, embeddings, media.
   const dashscopeBaseUrl = env.DASHSCOPE_BASE_URL || DASHSCOPE_INTL_BASE_URL
-  const externalCredentialPool = ports.externalCredentialPool
+  const externalCredentialPool = deploymentCredentialPool(ports.externalCredentialPool)
   const vertexTx: GoogleTransport | undefined = env.VERTEX_PROJECT_ID
     ? vertexTransport({
         project: env.VERTEX_PROJECT_ID,
@@ -64,6 +67,7 @@ export async function registerRuntime(scope: RuntimeScope) {
     ['engines-perplexity', process.env.ENGINES_PERPLEXITY_API_KEY],
     ['engines-anthropic', process.env.ENGINES_ANTHROPIC_API_KEY],
   ] as const
+  for (const [, key] of engineCredentialFallbacks) assertDeploymentKey(key)
   const managedEngineProviders = new Set<string>()
   if (externalCredentialPool) {
     const engineLeases = await Promise.all(
