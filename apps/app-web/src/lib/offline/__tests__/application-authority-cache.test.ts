@@ -76,6 +76,26 @@ describe("[COMP:app-web/application-authority-cache] actual native outbox replay
     expect(offlinePageDocumentKey(pageId)).toBeNull();
   });
 
+  it("resolves same-origin requests only at dispatch and retains the original storage scope", async () => {
+    fixture.origin = "";
+    vi.stubGlobal("window", { location: { pathname: `/w/${fixture.workspaceId}/chat`, origin: "https://app.example" } });
+    const key = queuedKey();
+    const session = await pinOfflineWriteSession(currentOfflineWriteAuthority()!);
+    expect(session.authority.apiOrigin).toBe("");
+    for (const path of ["//other.example/api/upload", "/private", "/api/../private", "/api/%2e%2e/private"]) {
+      await expect(session.request(path)).rejects.toThrow();
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    await session.request("/api/files/upload", { method: "POST" });
+    expect(fetch).toHaveBeenCalledWith("https://app.example/api/files/upload", expect.objectContaining({ redirect: "error", cache: "no-store" }));
+    expect(new Headers(vi.mocked(fetch).mock.calls[0][1]?.headers).get("Authorization")).toBe(`Bearer ${session.bearer()}`);
+    expect(queuedKey()).toBe(key);
+    fixture.origin = "file:///local";
+    const local = await pinOfflineWriteSession(currentOfflineWriteAuthority()!);
+    await expect(local.request("/api/files/upload")).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it("pins page transport headers and refuses foreign endpoints or later identities", async () => {
     const authority = currentOfflineWriteAuthority()!;
     const session = await pinOfflineWriteSession(authority);

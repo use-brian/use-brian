@@ -13,13 +13,16 @@ export function notifySessionLogout(): void {
   for (const listener of listeners) listener({ type: "logout" });
 }
 
-/** JWT subject is used solely to isolate caches/events; server probes establish authority. */
-export function sessionIdentity(token: string | null, fallback?: string | null): string | null {
-  let subject = fallback;
+/** Local isolation only. The server always authenticates the actual bearer. */
+export function tokenSubject(token: string | null): string | null {
   try {
     const claims = JSON.parse(atob((token?.split(".")[1] ?? "").replace(/-/g, "+").replace(/_/g, "/")));
-    if (typeof claims.sub === "string" && claims.sub) subject = claims.sub;
-  } catch { /* A native display ID can scope older token bridges. */ }
+    return typeof claims.sub === "string" && claims.sub ? claims.sub : null;
+  } catch { return null; }
+}
+
+export function sessionIdentity(token: string | null, fallback?: string | null): string | null {
+  const subject = tokenSubject(token) ?? fallback;
   if (!subject || typeof window === "undefined") return null;
   const params = new URLSearchParams(window.location.search);
   return JSON.stringify([params.get("app") || window.location.origin, params.get("api") || window.location.origin, subject]);

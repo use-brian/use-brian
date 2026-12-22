@@ -17,7 +17,7 @@ import { leaseSurfaceContent, surfaceContentRemaining, useSurfaceContentRenewal 
 import { useChatAssistantRoster } from "@/lib/chat-surface-data";
 import { projectContentCacheKey } from "@/lib/surface-prefetch";
 import { workspaceSearchHref } from "@/lib/workspace-search-navigation";
-import { personalChatHandoffPath, stashChatHandoff } from "@/lib/chat-handoff";
+import { chatHandoffScope, personalChatHandoffPath, stashChatHandoff } from "@/lib/chat-handoff";
 import { ProjectChatLauncher, type ProjectChatAudience } from "./project-chat-launcher";
 import { BriefEntry } from "@/components/briefs/brief-entry";
 
@@ -50,8 +50,9 @@ export function ProjectContent({ project }: {
     () => leaseSurfaceContent(() => getProjectContent(project.workspaceId, project.id, view, query, offset)), {expiresInMs: surfaceContentRemaining, keepInflightOnExpiry: true});
   // Content lease (perceived-performance.md, "Content lease for protected lists").
   useSurfaceContentRenewal(content.refresh, true, content.data);
+  const handoffOwner = chatHandoffScope(project.workspaceId);
   function ask(text: string) {
-    if (!assistantId || project.status !== "active") return;
+    if (!assistantId || project.status !== "active" || !handoffOwner || handoffOwner !== chatHandoffScope(project.workspaceId)) return;
     const requestId = stashChatHandoff({workspaceId: project.workspaceId, assistantId,
       contextProjectId: project.id, draftOnly: true, text, ts: Date.now()});
     if (requestId) router.push(personalChatHandoffPath(project.workspaceId, assistantId, requestId));

@@ -36,6 +36,7 @@ import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 
 import * as React from "react";
 import { authFetch } from "@/lib/auth-fetch";
+import { currentOfflineWriteAuthority, pinOfflineWriteSession, sameOfflineWriteAuthority } from "@/lib/offline/application-write-authority";
 import { useT } from "@/lib/i18n/client";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
 import { createAttachmentTray, type AttachmentTray } from "@/lib/chat/conversation-attachments";
@@ -74,6 +75,7 @@ export type Attachment = {
 };
 
 export type FileAttachmentsApi = {
+  tray: AttachmentTray;
   attachments: Attachment[];
   /** True while any file is still uploading — hosts block send on this. */
   uploading: boolean;
@@ -366,7 +368,11 @@ export function useFileAttachments(
   getSessionId?: () => string | undefined,
   opts?: {
     maxBytes?: number;
-    onRouteMedia?: (files: File[]) => void | Promise<void>;
+    /** A Chat upload must never retry under a different browser account. */
+    uploadOwner?: { workspaceId: string; viewerId: string | null };
+    /** Stable through adoption, replaced on a new recipient, context or model. */
+    uploadDestination?: object;
+    onRouteMedia?: (files: File[], current: () => boolean) => void | Promise<void>;
     /** Snapshot the fresh pane's routing and adoption callback for this upload. */
     getUploadContext?: () => {
       fields: Record<string, string>;
@@ -410,6 +416,10 @@ export function useFileAttachments(
     // The tray this upload belongs to, even if the host binds another later.
     const target = trayRef.current;
     const startedGeneration = target.generation;
+    const destination = optsRef.current?.uploadDestination;
+    const owner = optsRef.current?.uploadOwner;
+    const authority = owner && currentOfflineWriteAuthority(owner.workspaceId);
+    if (owner && (!authority || authority.viewerId !== owner.viewerId)) return;
 
     const { attach, media, rejected } = await partitionUpload(all, {
       maxBytes: optsRef.current?.maxBytes ?? MAX_ATTACHMENT_BYTES,
@@ -419,9 +429,14 @@ export function useFileAttachments(
     // Divert recording-sized media to the host. The host owns the staged
     // recording chips; wait for it so Send cannot race ahead of the returned
     // recording ids.
-    if (media.length > 0) await optsRef.current?.onRouteMedia?.(media);
-
-    if (startedGeneration !== target.generation) return;
+    // Partitioning and staging both yield. Never use a different pane's media
+    // callback or upload context for the original selection.
+    const stillHere = () => mounted.current && startedGeneration === target.generation && trayRef.current === target &&
+      optsRef.current?.uploadDestination === destination &&
+      (!authority || sameOfflineWriteAuthority(authority, currentOfflineWriteAuthority(authority.workspaceId)));
+    if (!stillHere()) return;
+    if (media.length > 0) await optsRef.current?.onRouteMedia?.(media, stillHere);
+    if (!stillHere()) return;
 
     // Guard: rejected files never POST; they surface as clear error chips so the
     // user gets a message instead of an opaque 413 / silent failure.
@@ -466,21 +481,28 @@ export function useFileAttachments(
         formData.set(key, value);
       }
       // Don't set Content-Type — the browser adds the multipart boundary.
-      const res = await authFetch(`${API_URL}/api/files/upload`, {
-        method: "POST",
-        body: formData,
-      });
+      const pinned = authority ? await pinOfflineWriteSession(authority) : null;
+      if (pinned && (!stillHere() || !staged.some(chip => target.pending.has(chip.localId)))) {
+        throw new Error(rejectCopyRef.current.uploadFailed);
+      }
+      const init = { method: "POST", body: formData };
+      const res = pinned ? await pinned.request("/api/files/upload", { ...init, signal: AbortSignal.timeout(120_000) })
+        : await authFetch(`${API_URL}/api/files/upload`, init);
       if (!res.ok) {
         const failure = await res.json().catch(() => null);
         throw new Error(failure?.code === "personal_chat_access_denied" ? failure.code : rejectCopyRef.current.uploadFailed);
       }
       const data = (await res.json()) as UploadResponse;
+      pinned?.assertCurrent();
+      if (pinned && ((sid && data.sessionId !== sid) || (context && !data.sessionId))) throw new Error(rejectCopyRef.current.uploadFailed);
       // An old upload must not adopt its session into a different pane.
       if (startedGeneration !== target.generation ||
           !staged.some((chip) => target.pending.has(chip.localId))) return;
-      if (data.sessionId && mounted.current) context?.onSessionReady(data.sessionId);
-      const stagedIds = new Set(staged.map((s) => s.localId));
-      target.update((prev) => applyUploadResult(prev, stagedIds, data.files));
+      const changedDestination = () => destination && trayRef.current === target && optsRef.current?.uploadDestination !== destination;
+      if (changedDestination() || !Array.isArray(data.files) || data.files.length !== staged.length) {
+        throw new Error(rejectCopyRef.current.uploadFailed);
+      }
+      if (data.sessionId && stillHere()) context?.onSessionReady(data.sessionId);
 
       // Pre-flight confirm for a big PDF. Reading one is credit-incurring and
       // long-running, so the user is asked BEFORE the turn spends anything —
@@ -491,6 +513,8 @@ export function useFileAttachments(
       for (const [i, f] of data.files.entries()) {
         if (!f.needsReadConfirm || !f.id) continue;
         const chip = staged[i];
+        if (!chip || !target.pending.has(chip.localId)) continue;
+        if (!stillHere()) throw new Error(copy.uploadFailed);
         const ok = await confirmDialog({
           title: copy.readPdfTitle,
           description: copy.readPdfBody
@@ -499,10 +523,16 @@ export function useFileAttachments(
           confirmLabel: copy.readPdfConfirm,
           cancelLabel: copy.readPdfCancel,
         });
-        if (!ok && chip) {
+        if (!ok) {
           target.update((prev) => prev.filter((a) => a.localId !== chip.localId));
         }
       }
+      // No chip is sendable until the user has answered the paid-read prompt.
+      pinned?.assertCurrent();
+      if (startedGeneration !== target.generation) return;
+      if (changedDestination()) throw new Error(copy.uploadFailed);
+      const stagedIds = new Set(staged.map((s) => s.localId));
+      target.update((prev) => applyUploadResult(prev, stagedIds, data.files));
     } catch (err) {
       if (startedGeneration !== target.generation) return;
       const stagedIds = new Set(staged.map((s) => s.localId));
@@ -558,5 +588,5 @@ export function useFileAttachments(
       .map(({ previewUrl: _preview, ...chip }) => chip));
   }, [tray]);
 
-  return { attachments, uploading, hasReady, fileIds, upload, remove, clear, detach, restore };
+  return { tray, attachments, uploading, hasReady, fileIds, upload, remove, clear, detach, restore };
 }

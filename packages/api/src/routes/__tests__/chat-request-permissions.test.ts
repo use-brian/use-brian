@@ -31,7 +31,7 @@ describe('chat request permission ownership', () => {
 
   it('prewarms native background preparation and reuses original loop admission for empty synthesis', () => {
     const prewarm = source.indexOf('if (permissionContext) await getBackground()')
-    const synthesis = source.indexOf('const synthesise = () => composeEmptyTurnSynthesis(')
+    const synthesis = source.indexOf('const synthesise = () => codingPlan ? Promise.resolve(null) : composeEmptyTurnSynthesis(')
     expect(prewarm).toBeGreaterThan(-1)
     expect(synthesis).toBeGreaterThan(prewarm)
     const dispatch = source.slice(synthesis, source.indexOf('if (result)', synthesis))

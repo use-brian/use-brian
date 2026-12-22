@@ -19,6 +19,8 @@ import type { DockRecorderApi } from "@/lib/recorder/use-dock-recorder";
 type Listener = () => void;
 
 export type DockRecorderChatTarget = {
+  /** Stable through ordinary re-renders, replaced when the destination or model changes. */
+  voiceDestination?: object;
   sendVoiceClip(fileId: string): Promise<boolean>;
   getSessionId(): string | undefined;
   /** Omit for unsupported surfaces (feed / shared rooms). Never fall back. */
@@ -87,6 +89,17 @@ export function registerDockRecorderChatTarget(
 function activeTarget(): DockRecorderChatTarget | null {
   const list = [...targets.values()];
   return list[list.length - 1] ?? null;
+}
+
+export function currentVoiceDestination(fallback?: object): object | undefined {
+  const target = activeTarget();
+  return target ? target.voiceDestination ?? target : fallback;
+}
+
+/** Only a visible personal page owns fresh-session creation. Stateless and
+ * shared replacements must never invoke the hidden dock's creator. */
+export function currentVoiceSessionCreator() {
+  return activeTarget()?.ensureInteractionSession;
 }
 
 export function sendDockRecorderVoiceClip(

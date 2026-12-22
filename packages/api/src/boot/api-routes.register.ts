@@ -229,6 +229,8 @@ export function registerApiRoutes(scope: ApiRoutesScope) {
   // per workspace inside the router.
   app.use('/api', requireAuth(env.JWT_SECRET), modelMenuRoutes({
     workspaceStore,
+    codingPlan: scope.codingPlan,
+    tokenPlan: scope.tokenPlan,
     meteredProfileStore,
     modelDefaultsStore,
     customLlmEndpointStore,

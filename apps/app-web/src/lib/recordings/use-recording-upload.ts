@@ -90,7 +90,11 @@ export function useRecordingUpload(workspaceId: string, assistantId: string) {
       let failureStage: "upload" | "estimate" = "upload";
       try {
         setStatus("uploading");
+        const owner = currentOfflineWriteAuthority(workspaceId);
+        if (!owner) throw new Error("Recording owner unavailable");
+        const session = await pinOfflineWriteSession(owner);
         const { recordingId } = await startRecordingUpload({
+          session,
           workspaceId,
           assistantId,
           file,
@@ -102,7 +106,8 @@ export function useRecordingUpload(workspaceId: string, assistantId: string) {
         setUploadProgress(1);
         setStatus("estimating");
         failureStage = "estimate";
-        const estimate = await estimateRecording(recordingId);
+        const estimate = await estimateRecording(recordingId, session);
+        session.assertCurrent();
         const staged = {
           recordingId,
           title: file.name,

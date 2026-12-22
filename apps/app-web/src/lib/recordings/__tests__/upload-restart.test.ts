@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 const fixture = vi.hoisted(() => ({ state: {} as any, post: vi.fn(), save: vi.fn() }));
 vi.mock("../upload-journal", () => ({ captureUploadJournal: async () => ({ state: structuredClone(fixture.state), assertCurrent: () => {},
-  session: async () => ({ request: fixture.post }), save: async (next: unknown) => { await fixture.save(next); fixture.state = structuredClone(next); } }) }));
+  session: async () => ({ request: fixture.post, assertCurrent: () => {} }), save: async (next: unknown) => { await fixture.save(next); fixture.state = structuredClone(next); } }) }));
 vi.mock("@/lib/auth-fetch", () => ({ authFetch: vi.fn(() => { throw new Error("Unpinned request"); }) }));
 import { startRecordingUpload } from "@/lib/api/recordings";
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
@@ -24,6 +24,31 @@ describe("[COMP:recordings/upload-journal] real upload restart protocol", () => 
     expect(fixture.post.mock.calls.filter(([path]) => path.endsWith("upload-url"))).toHaveLength(1);
     expect(await restarted.startRecordingUpload(input)).toEqual({ recordingId: "recording-one" });
     expect(complete).toBe(2);
+  });
+  it.each(["prepare", "part", "completion"])('halts a staged upload when the account changes during %s', async phase => {
+    let current = true;
+    const session = {
+      authority: { viewerId: 'viewer', workspaceId: input.workspaceId, apiOrigin: 'https://api.test', applicationId: 'native' as const },
+      bearer: vi.fn(),
+      assertCurrent: () => { if (!current) throw new Error('owner changed'); },
+      request: vi.fn(async (path: string) => {
+        const preparing = path.endsWith('upload-url');
+        const response = json(preparing ? plan : { recordingId: 'wrong-owner' });
+        if (phase === (preparing ? 'prepare' : 'completion')) {
+          const parse = response.json.bind(response);
+          response.json = async () => { current = false; return parse(); };
+        }
+        return response;
+      }),
+    };
+    if (phase === 'part') vi.mocked(fetch).mockImplementationOnce(async () => {
+      current = false;
+      return new Response();
+    });
+    await expect(startRecordingUpload({ ...input, recoveryId: undefined, session })).rejects.toThrow('owner changed');
+    expect(fetch).toHaveBeenCalledTimes(phase === 'prepare' ? 0 : 1);
+    expect(session.request).toHaveBeenCalledTimes(phase === 'completion' ? 2 : 1);
+    expect(fixture.save).not.toHaveBeenCalled();
   });
   it("sends no bytes if the checkpoint cannot commit", async () => {
     fixture.post.mockResolvedValue(json(plan)); fixture.save.mockRejectedValue(new Error("quota"));

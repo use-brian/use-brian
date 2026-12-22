@@ -191,7 +191,7 @@ import type { Message, LLMProvider, ContentBlock, TokenUsage } from '@use-brian/
 import type { ConnectorResumeTarget, CurrentAuthorityBoundary, Tool, ToolContext, WorkerResult } from '@use-brian/agent-runtime/tools/types.js'
 
 import { MODEL_MAP, resolveModel, ensureServableModel, backgroundModelFor, isStandardTier, chatTierBudget, planNudgeCap, tierForModel, isExplicitMeteredModelSelection } from '../model-resolution.js'
-import { isRegistryModelAvailable, registryRow } from '@use-brian/shared/model-registry'
+import { isRegistryModelAvailable, registryRow, QWEN_CODING_PLAN, ALIYUN_TOKEN_PLAN, isPersonalPlan } from '@use-brian/shared/model-registry'
 import type { ConnectorStore } from '../db/connector-store.js'
 import { sanitizeDeliveryText, getToolDisplayName, stripFollowUps, stripCommentThreadReplyTag, resolveCharter, renderCharterBlock, charterMission, recordingIdFromAnchorKey } from '@use-brian/shared'
 import { loadDecisionPlaybookContext } from '../decision-learning/playbook-context.js'
@@ -538,6 +538,8 @@ type WebChatOptions = {
   buildWorkspaceProvider?: (apiKey: string) => LLMProvider
   /** OSS workspace custom endpoint resolver. Main-response turns only. */
   resolveWorkspaceCustomLlm?: import('../custom-llm-runtime.js').WorkspaceCustomLlmResolver
+  resolveCodingPlan?: import('../qwen-coding-plan.js').CodingPlan['resolve']
+  resolveTokenPlan?: import('../qwen-coding-plan.js').CodingPlan['resolve']
   systemPrompt: string
   tools: Map<string, Tool>
   memoryStore: MemoryStore
@@ -2165,7 +2167,7 @@ export function chatRoutes(options: WebChatOptions): Router {
 }
 
 /** One native orchestration path, with explicit transport-owned identity. */
-export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: Router; runWorkspaceTurn(input: WorkspaceTurnInput, binding: WorkspaceTurnBinding): Promise<WorkspaceTurnResult> } {
+export function createNativeChatRuntime({ resolveCodingPlan, resolveTokenPlan, ...baseOptions }: WebChatOptions): { router: Router; runWorkspaceTurn(input: WorkspaceTurnInput, binding: WorkspaceTurnBinding): Promise<WorkspaceTurnResult> } {
   const options = baseOptions
   // Host-seam injection (DI defaults). The composition root supplies the real
   // impls; the open build falls through to these inert defaults. See WebChatOptions.
@@ -2353,6 +2355,17 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       res.status(401).json({ code: 'personal_session_auth_required', error: 'Sign in to start a personal chat.' })
       return
     }
+    const codingPlan = isPersonalPlan(requestedModel)
+    const selectedPlanResolver = requestedModel === ALIYUN_TOKEN_PLAN.selector ? resolveTokenPlan : resolveCodingPlan
+    if (codingPlan && (programmatic || req.body.codingPlanViewerId !== req.userId || !requestedWorkspaceId || requestedSessionAudience !== 'personal' || requestedAppOrigin !== 'chat'
+      || req.body.feedTarget !== undefined || req.body.officeSelection !== undefined
+      || requestedTruncation || requestedMode === 'research' || rawRoomResponseGroup !== undefined || requestedDocViewId || requestedKbSourceId
+      || requestedResearchActivityId || requestedMidTurn || requestedSteer || requestedInputId || retryOfTurnId
+      || requestedDocAnchorBlockId || requestedViewingSkillRowId || requestedViewingBrainEntry || requestedActiveThemeId
+      || meteredProfileId || meteredAccepted || meteredToolRounds || !selectedPlanResolver)) {
+      res.status(400).json({ code: 'coding_plan_unavailable', error: 'This subscription requires a personal Chat turn and an enabled connection.' })
+      return
+    }
     let requestedRoomResponseGroup: RoomResponseGroupRequest | null = null
     let roomResponseGroupInvalid = false
     if (rawRoomResponseGroup !== undefined) {
@@ -2407,11 +2420,17 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
     res.flushHeaders()
 
     // Set true by `res.on('close')` when the client disconnects (a page
-    // refresh, a proxy cutting the response). Every turn keeps running after
+    // refresh, a proxy cutting the response). Ordinary turns keep running after
     // this (2026-08-24: a disconnect is not a stop), so every later SSE write
     // must no-op — writing to the dead socket would otherwise throw and tear
     // down the still-running turn. The bus mirrors take over from here.
     let clientGone = false
+    // A personal subscription must not continue as a detached background turn.
+    const attended = codingPlan ? new AbortController() : undefined
+    if (attended) {
+      res.on('close', () => { if (!res.writableEnded) { clientGone = true; attended.abort() } })
+      if ('destroyed' in res && res.destroyed) attended.abort()
+    }
     // Only the authenticated writer releases protected model data. This gate
     // also covers worker callbacks and the independent reconnect event bus.
     let hasDeliveredText = false
@@ -2831,7 +2850,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         isNewSession = true
       }
 
-      if (requestedSessionAudience === 'personal' && !mayUsePersonalChatSession(session, user.id)) {
+      if ((requestedSessionAudience === 'personal' && !mayUsePersonalChatSession(session, user.id))
+        || (codingPlan && (classifySession(session).surface !== 'chat' || req.userId !== user.id
+          || !assistant.workspaceId || session.workspaceId !== assistant.workspaceId))) {
         sendEvent('error', { code: 'personal_session_required', error: 'This chat requires your own personal conversation. Start a new chat.' })
         options.analytics?.logEvent({
           userId: user.id, assistantId: assistant.id, sessionId: session.id,
@@ -3093,7 +3114,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
 
       // Resolve the one trusted scope before this entry point performs any
       // persistent semantic write or enters the normal model path.
-      const abortController = new AbortController()
+      const abortController = attended ?? new AbortController()
+      abortController.signal.throwIfAborted()
       if (programmatic?.abortSignal) {
         if (programmatic.abortSignal.aborted) abortController.abort()
         else programmatic.abortSignal.addEventListener('abort', () => abortController.abort(), { once: true })
@@ -3925,6 +3947,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         assertCurrent: permissionContext ? () => authority.assertCurrent() : assertDeliveryAudience },
         { provider: options.provider, configuredProviders: turnOptions.configuredProviders,
           resolveWorkspaceCustomLlm: turnOptions.resolveWorkspaceCustomLlm?.bind(turnOptions) ?? null,
+          resolveCodingPlan: requestedModel === QWEN_CODING_PLAN.selector ? resolveCodingPlan : undefined,
+          resolveTokenPlan: requestedModel === ALIYUN_TOKEN_PLAN.selector ? resolveTokenPlan : undefined,
           resolveLegacyByoKey: resolveOriginalLegacyKey,
           buildLegacyByoProvider: options.buildWorkspaceProvider?.bind(options) ?? null })
       const loadBackground = async () => {
@@ -3938,12 +3962,12 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       }
       let background: ReturnType<typeof loadBackground> | undefined
       const getBackground = () => background ??= loadBackground()
-      let turnProvider: LLMProvider = options.provider
       let usedByoKey = false
       let usedLegacyByoKey = false
       let customLlmRuntime: import('../custom-llm-runtime.js').ResolvedWorkspaceCustomLlm | null = null
 
-      const turnInbox = ownedTurn.openInput()
+      // Do not let a second presentation join an attended subscription turn.
+      const turnInbox = codingPlan ? undefined : ownedTurn.openInput()
 
       // askQuestion suspend-resume guard (Phase 2). If this session is
       // currently suspended on a pending question, reject the new
@@ -3983,6 +4007,16 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       // For a retry, wait until the original attachments are verified before
       // acknowledging the attempt to the client.
       if (retryOfTurnId === undefined) sendEvent('session', { sessionId: session.id })
+
+      // Subscription admission precedes both media processing and the user row.
+      // Resolve once under the turn lease, never again through the tier router.
+      const planGate = codingPlan && options.usageStore && assistant.workspaceId
+        ? await checkUsageBudget(assistant.workspaceId, userPlan, options.checkCreditBudget) : null
+      if (planGate?.status === 'blocked') throw new ChatTurnRefusal('budget_exhausted', 'This workspace has no active plan.')
+      const subscription = codingPlan ? await ownedTurn.prepareMainModel({ kind: 'web', requestedModel, plan: userPlan,
+        budgetStatus: planGate?.status ?? 'ok', researchMode, metered: null, hasImage: false }) : null
+      if (subscription?.refusal) throw new ChatTurnRefusal(
+        'coding_plan_unavailable', 'This subscription is unavailable. Check your personal connection in Settings → Models.')
 
       // Analytics: only log when a new session is created
       if (isNewSession) {
@@ -4063,7 +4097,10 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           fileIds!.map((id) => options.fileStore!.get(id, fileCtx).catch(() => null)),
         )
         const validFiles = fetched.filter((f): f is NonNullable<typeof f> => f !== null)
-        if (retryOfTurnId !== undefined && validFiles.length !== fileIds!.length) {
+        if (codingPlan && !registryRow(QWEN_CODING_PLAN.model)!.capabilities.vision && validFiles.some(file => /^image\//i.test(file.mimeType))) {
+          throw new ChatTurnRefusal('coding_plan_image_unsupported', 'This subscription does not support images here. Remove the image or choose another model.')
+        }
+        if ((codingPlan || retryOfTurnId !== undefined) && validFiles.length !== fileIds!.length) {
           throw new ChatTurnRefusal('retry_attachments_unavailable', 'An original attachment is unavailable. Attach it again and send a new message.')
         }
         noteAutomaticScopeEvidence(scopeAccumulator, validFiles)
@@ -4239,7 +4276,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           if (textParts.length > 0) attachmentContext = textParts.join('\n\n') + '\n\n'
         }
       }
-      if (retryOfTurnId !== undefined && hasFiles && !options.fileStore) {
+      if ((codingPlan || retryOfTurnId !== undefined) && hasFiles && !options.fileStore) {
         throw new ChatTurnRefusal('retry_attachments_unavailable', 'An original attachment is unavailable. Attach it again and send a new message.')
       }
 
@@ -4252,7 +4289,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         const recs = await Promise.all(
           attachedRecordingIds.map((id) => getRecording(turnScope.access, id).catch(() => null)),
         )
-        if (retryOfTurnId !== undefined && recs.some((recording) => !recording)) {
+        if ((codingPlan || retryOfTurnId !== undefined) && recs.some((recording) => !recording)) {
           throw new ChatTurnRefusal('retry_attachments_unavailable', 'An original attachment is unavailable. Attach it again and send a new message.')
         }
         recordingContext = buildAttachedRecordingContext(
@@ -4342,10 +4379,16 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             role: 'user',
             content: userContentBlocks.length > 0 ? userContentBlocks : [{ type: 'text', text: userMessageText }],
             senderUserId: programmatic ? null : user.id,
+            ...(codingPlan ? { replyToText: replyTo?.text ?? null } : {}),
             scope: inputMessageScope,
           }))
         : undefined
       if (earlyStoredUserMsg && !prePersistedUserMsg) turnTiming.observe('authored_input_saved')
+      // The session frame is only an identity. Acknowledge a committed personal
+      // prompt before capability reads or publication setup can fail.
+      if (codingPlan && earlyStoredUserMsg && !prePersistedUserMsg) {
+        sendEvent('user_message_saved', { id: earlyStoredUserMsg.id })
+      }
       const bufferedWebPublication=!programmatic&&nativeTranscriptAuthority&&earlyStoredUserMsg
         &&policyFor(session).durableBufferedPublication
         ?createBufferedWebPublication(nativeTranscriptAuthority,earlyStoredUserMsg.id,ownedTurn.token):undefined
@@ -4419,7 +4462,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       }
       await startResearchActivity()
       if (!prePersistedUserMsg) {
-        sendEvent('user_message_saved', {
+        if (!codingPlan || !earlyStoredUserMsg) sendEvent('user_message_saved', {
           id: storedUserMsg.id,
           ...(turnPolicy.attribution ? { senderUserId: programmatic ? null : user.id } : {}),
         })
@@ -4518,9 +4561,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       // 5-lifetime mig-185 taster was the only cap. That quota (gated above)
       // survives as the OSS build's research cap — the open build injects no
       // credit gate, so this branch allow-alls there either way.
-      let budgetStatus: 'ok' | 'downgraded' | 'blocked' = 'ok'
+      let budgetStatus: 'ok' | 'downgraded' | 'blocked' = planGate?.status ?? 'ok'
       const researchGateBypass = researchMode && userPlan !== 'free'
-      if (!researchGateBypass && options.usageStore && assistant.workspaceId) {
+      if (!codingPlan && !researchGateBypass && options.usageStore && assistant.workspaceId) {
         const gate = await checkUsageBudget(assistant.workspaceId, userPlan, options.checkCreditBudget)
         budgetStatus = gate.status
         if (gate.status === 'blocked') {
@@ -4658,14 +4701,13 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         releaseChatSlot = await slot
         abortController.signal.throwIfAborted()
       }
-      const preparedModel = await ownedTurn.prepareMainModel({ kind: 'web', requestedModel, plan: userPlan,
+      const preparedModel = subscription ?? await ownedTurn.prepareMainModel({ kind: 'web', requestedModel, plan: userPlan,
         budgetStatus, researchMode, metered: meteredTurn, hasImage: turnHasInlineImage(userContentBlocks) })
       const { logicalModel, logicalTier, model } = preparedModel
       if (preparedModel.refusal === 'custom_model_unavailable') throw new ChatTurnRefusal(
         'custom_model_unavailable', 'This custom model endpoint is unavailable in this workspace.')
       if (preparedModel.imageRoute === 'refuse') throw customModelMediaRefusal(Boolean(requestedModel?.startsWith('custom:')))
       customLlmRuntime = preparedModel.customLlm
-      turnProvider = preparedModel.provider
       usedByoKey = preparedModel.providerKeySource === 'user'
       usedLegacyByoKey = preparedModel.usedLegacyByoKey
       if (preparedModel.imageRoute === 'fall_back_to_builtin') {
@@ -4793,7 +4835,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       // locking the session (`turn_in_flight` on every re-send). A client
       // whose stream dropped now re-attaches over the reconnect stream
       // (GET /api/sessions/:id/stream, fed by the bus mirrors below), and the
-      // ONLY way to end a turn early is the explicit, token-guarded
+      // ONLY way to end an ordinary turn early is the explicit, token-guarded
       // `POST /api/chat/stop`. `close` here records that the direct stream is
       // dead so the SSE writes no-op and the mirrors switch on; it never
       // aborts. The lease sweeper (90 s stale) stays the backstop for a dead process.
@@ -4801,7 +4843,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       // is multiplayer property, and the sender closing their tab must not
       // kill a reply every other member is watching (multiplayer chat T13).
       // See docs/architecture/features/doc-comments.md → "Live turn reconnect".
-      const isBackgroundTurn = true
+      const isBackgroundTurn = !codingPlan
       const turnStartedAt = Date.now()
       res.on('close', () => {
         clientGone = true
@@ -4872,6 +4914,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       let flushed = false
       let queryLoopError: Error | null = null
       const recoverUsefulReply = async (): Promise<string | null> => {
+        if (codingPlan) return null
         try {
           const { backgroundUsageAttribution } = await getBackground()
           const recovered = await ownedTurn.recoverInteractiveReply({
@@ -5348,7 +5391,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       const discoverWebContext = async (signal: AbortSignal) => {
         const { backgroundLlmRuntime, backgroundProvider, backgroundModel, backgroundUsageAttribution } = await getBackground()
         let operateSiteIntent = !researchMode && !!message && detectOperateSiteIntent(message)
-        const checkAdaptiveQuota = !researchMode && message && userPlan === 'free' && deploymentCapabilities().researchPlanGate
+        const checkAdaptiveQuota = !codingPlan && !researchMode && message && userPlan === 'free' && deploymentCapabilities().researchPlanGate
           && isAdaptiveResearchEligible({ requestedMode, workspaceId: assistant.workspaceId, userPlan, assistantKind: assistant.kind })
         const researchQuotaAvailable = !checkAdaptiveQuota || !assistant.workspaceId
           || (await getWorkspaceResearchUsed(assistant.workspaceId)) < FREE_RESEARCH_QUOTA
@@ -5395,7 +5438,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           userMessageId, model: record.model, usage: record.usage ?? undefined, source: record.source,
           ...(record.triggerKey ? { triggerKey: record.triggerKey } : {}), ...backgroundUsageAttribution,
         })
-        const requestedCustom = !!requestedModel?.startsWith('custom:')
+        const requestedCustom = codingPlan || !!requestedModel?.startsWith('custom:')
         const standardWhenOk = isStandardTier(resolveModel(requestedModel, userPlan, 'ok'))
         const standardWhenDowngraded = isStandardTier(resolveModel(requestedModel, userPlan, 'downgraded'))
         const routingNative = !pageBoundTurn && nativeTranscriptAuthority && earlyStoredUserMsg ? {
@@ -5414,7 +5457,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         } : undefined
         const routing: AttendedTurnRoute = await routeAttendedTurn({
           facts: {
-            profile: 'web', requestedMode, workspaceId: assistant.workspaceId ?? null, assistantKind: assistant.kind,
+            profile: 'web', requestedMode: codingPlan ? 'default' : requestedMode, workspaceId: assistant.workspaceId ?? null, assistantKind: assistant.kind,
             researchQuotaAvailable, pageBound: pageBoundTurn, docSurface: !!turnPolicy.docSurface,
             // The ordinary tier before the budget gate. Whether a split is taken
             // never depends on it; the prepared main model picks the consumer.
@@ -7681,7 +7724,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             maxTurns: RESEARCH_EFFORT_BUDGETS[assessedResearchEffort].maxTurns,
             maxToolCalls: RESEARCH_EFFORT_BUDGETS[assessedResearchEffort].maxToolCalls,
           } : {}),
-          routineCalendarRead: routineDeclineReason === null && options.decisionRuntime ? {
+          routineCalendarRead: !codingPlan && routineDeclineReason === null && options.decisionRuntime ? {
               runtime:options.decisionRuntime, llm:{provider:preparedModel.provider,modelId:preparedModel.model},
               workspaceId:assistant.workspaceId??undefined, calendarTools:boundRoutineCalendarTools,historyCalls:routineHistoryCalls,
               onResult:async result=>{
@@ -7914,9 +7957,10 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             researchMode,
             // Q10 unification (WU-6.3) — present only when the store is wired
             // AND the assistant is workspace-scoped (pending_approvals.workspace_id
-            // is NOT NULL). Legacy personal assistants take Path A.
+            // is NOT NULL). Personal subscriptions keep the attended in-memory
+            // confirmation only: no durable approval can resume on a paid tier.
             createToolInvocationApproval:
-              programmatic ? programmatic.context.createToolInvocationApproval : assistant.workspaceId
+              programmatic ? programmatic.context.createToolInvocationApproval : assistant.workspaceId && !codingPlan
                 ? async ({
                     toolName,
                     toolInput,
@@ -7958,7 +8002,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             // Path B enqueue used by tool_invocation. See
             // docs/architecture/engine/askquestion-suspend-resume.md.
             createPendingQuestion:
-              programmatic ? programmatic.context.createPendingQuestion : assistant.workspaceId
+              programmatic ? programmatic.context.createPendingQuestion : assistant.workspaceId && !codingPlan
                 ? async ({ question, toolUseId, actionId, version, context, allowCustom, options: questionOptions, expiresAt }) => {
                     const safeActionId = actionId?.startsWith('connector_authorization:')
                       ? activeCapabilities.has('configure') && connectorAuthorizationEntry(actionId)
@@ -7998,7 +8042,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
                 sessionId: session.id,
                 toolCallId: event.toolCallId,
               })
-              if (searchCheckpoint && options.sessionResumeStore) {
+              if (!codingPlan && searchCheckpoint && options.sessionResumeStore) {
                 searchCheckpoint.write(options.sessionResumeStore, {
                   sessionId: session.id,
                   approvalId: event.approvalId,
@@ -8026,7 +8070,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             },
           },
           channelType: session.channelType,
-          compactModel: MODEL_MAP.pro,
+          compactModel: codingPlan ? undefined : MODEL_MAP.pro,
           confirmationResolver,
           confirmationTimeoutMs: 86_400_000, // 24h for web
           // Coordinator mode: the model is told "Do NOT write any response text
@@ -8106,13 +8150,13 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           // (above). Worker / scheduled-job / smoke contexts keep legacy
           // terminal behavior since they don't construct that hook. See
           // docs/architecture/engine/askquestion-suspend-resume.md.
-          questionResumeEnabled: programmatic ? !!programmatic.context.createPendingQuestion : !!assistant.workspaceId,
+          questionResumeEnabled: programmatic ? !!programmatic.context.createPendingQuestion : !!assistant.workspaceId && !codingPlan,
           // Mid-turn input — a message sent while this turn runs joins it at
           // the loop's next safe boundary (or interrupts the in-flight
           // response, for a steer). In a room only an addressed message for
           // THIS assistant arrives here, already saved as a post (chat-parity
           // section 6). See docs/architecture/engine/mid-turn-input.md.
-          turnInbox: turnInbox.port,
+          turnInbox: turnInbox?.port,
           },
           sink: { kind: 'sse', ...(permissionContext
             ? { permissionContext, originalReply: true as const, admitOutput: permissionContext.authorizeBufferedDelivery,
@@ -8663,7 +8707,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             // replay the suspended tool after a Cloud Run restart. Best-
             // effort — a failed checkpoint write degrades to Path A
             // (in-memory only) rather than blocking the user.
-            if (searchCheckpoint && options.sessionResumeStore) {
+            if (!codingPlan && searchCheckpoint && options.sessionResumeStore) {
               try {
                 await authority.execute(() => searchCheckpoint.write(options.sessionResumeStore!, {
                   sessionId: session.id,
@@ -8898,7 +8942,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
                 persist,
                 deliver: (text, retrySafe) => {
                   deliver(text)
-                  retryableProviderFailure = retrySafe && !programmatic && requestedAppOrigin === 'chat' && !roomResponseGroupContext
+                  retryableProviderFailure = retrySafe && !codingPlan && !programmatic && requestedAppOrigin === 'chat' && !roomResponseGroupContext
                 },
               })
             }
@@ -9001,7 +9045,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             let synthesised: string | null = null
             try {
               if (!permissionContext) await assertInitialReadEvidenceCurrent(executionContext)
-              const synthesise = () => composeEmptyTurnSynthesis({
+              const synthesise = () => codingPlan ? Promise.resolve(null) : composeEmptyTurnSynthesis({
                 provider: backgroundProvider,
                 pendingAssistantTurns,
                 userText: userMessageText,

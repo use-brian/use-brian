@@ -836,6 +836,7 @@ function hydrationScope(overrides: Record<string, unknown> = {}) {
   const leaving = { getSessionId: () => "A", getSnapshot: () => ({ transcript: { messages: [] } }), stop: vi.fn(), dispose: vi.fn() };
   return {
     ...base(), activeSessionId: "B", hydratedRef: { current: "A" as string | null },
+    pendingReplyRef: { current: { text: "Quote from A" } as { text: string } | null },
     setStartingShared: vi.fn(), resetEventLog: vi.fn(), resetRemoteLog: vi.fn(),
     controllerRef: { current: leaving as { getSessionId: () => string; getSnapshot: () => { transcript: { messages: unknown[] } }; stop: unknown; dispose: unknown } },
     chat: { state: { sessionId: "A", messages: [] as unknown[] }, loadMessages: vi.fn() },
@@ -886,6 +887,7 @@ describe("[COMP:app-web/chat-sessions-cache] selection before paint", () => {
     expect(scope.chat.loadMessages).toHaveBeenCalledWith(cached ? selectedMessages : []);
     expect(scope.setTranscriptCold).toHaveBeenCalledWith(!cached);
     expect(scope.sessionIdRef.current).toBe("B");
+    expect(scope.pendingReplyRef.current).toBeNull();
     // The chat being left keeps its turn: switching never aborts or stops it.
     expect(leaving.stop).not.toHaveBeenCalled();
     expect(leaving.dispose).not.toHaveBeenCalled();
@@ -1216,14 +1218,16 @@ describe("[COMP:app-web/chat-surface] browser qualification fixes (M5Q-3, -5, -8
     expect(live({ isStreaming: true, presence: false, turnLive: true })).toBe(false); // a direct turn is already covered
     expect(live({ isStreaming: false, presence: true, turnLive: true })).toBe(false); // a room's teammate turn has its own path
     expect(live({ isStreaming: false, presence: false, turnLive: false })).toBe(false);
-    const canQueue = (streaming: boolean, reattached: boolean, route: string) => evaluate<boolean>(
+    const canQueue = (streaming: boolean, reattached: boolean, route: string, planSelected = false) => evaluate<boolean>(
       declaration("canQueueMidTurn").initializer!.getText(tree),
-      { chat: { state: { isStreaming: streaming } }, reattachedTurnLive: reattached, midTurnRoute: route },
+      { chat: { state: { isStreaming: streaming } }, reattachedTurnLive: reattached, midTurnRoute: route, planSelected },
     );
     expect(canQueue(false, true, "client_queue")).toBe(true);
     expect(canQueue(true, false, "client_queue")).toBe(true);
     expect(canQueue(false, false, "client_queue")).toBe(false);
     expect(canQueue(false, true, "none")).toBe(false);
+    expect(canQueue(false, true, "client_queue", true)).toBe(false);
+    expect(canQueue(true, false, "client_queue", true)).toBe(false);
     // At the controller boundary the re-attached run accepts the queued input.
     const { follow, controller, net, state } = await reattached();
     follow.send("status", { status: "running", turnId: TURN_A });
@@ -1240,9 +1244,9 @@ describe("[COMP:app-web/chat-surface] browser qualification fixes (M5Q-3, -5, -8
 
   it("M5Q-3: a busy send queues plain text, or says why nothing was sent", () => {
     const busy = find(node => ts.isIfStatement(node) && node.expression.getText(tree).startsWith('result === "busy" || result === "empty"')).getText(tree);
-    const run = (opts: { route: string; queued: boolean; fileIds?: string[] }) => {
+    const run = (opts: { route: string; queued: boolean; fileIds?: string[]; planSelected?: boolean }) => {
       const scope = {
-        result: "busy", localSend: { release: vi.fn() }, sending: { rollbackRecency: vi.fn() },
+        result: "busy", planSelected: opts.planSelected ?? false, localSend: { release: vi.fn() }, sending: { rollbackRecency: vi.fn() },
         dispatchChatSessionsRefresh: vi.fn(), workspaceId: "w", midTurnRoute: opts.route, usesComposerTray: true,
         turnFileIds: opts.fileIds ?? [], turnRecordingIds: [], trimmed: "Follow-up", override: undefined,
         owner: { queue: vi.fn(() => opts.queued) }, targetIds: ["assistant"], clearDraft: vi.fn(), setReplyTo: vi.fn(), reply: null,
@@ -1251,6 +1255,10 @@ describe("[COMP:app-web/chat-surface] browser qualification fixes (M5Q-3, -5, -8
       const outcome = evaluate<() => unknown>(`() => { ${busy} return "fell through"; }`, scope)();
       return { scope, outcome };
     };
+    const selected = run({ route: "client_queue", queued: true, planSelected: true });
+    expect(selected.outcome).toBe(false);
+    expect(selected.scope.owner.queue).not.toHaveBeenCalled();
+    expect(selected.scope.clearDraft).not.toHaveBeenCalled();
     const joined = run({ route: "client_queue", queued: true });
     expect(joined.outcome).toBe(true);
     expect(joined.scope.owner.queue).toHaveBeenCalledWith("Follow-up", false, { assistantId: "assistant" });
@@ -1478,7 +1486,7 @@ describe("[COMP:app-web/chat-surface] assistant_clearance_below_conversation", (
     let draft = "";
     let quote: unknown = null;
     const scope = {
-      sending: { rollbackRecency: vi.fn() }, trimmed: "@Avery Helper read this", reply: { text: "Quoted" },
+      selectedPlan: null as string | null, sending: { rollbackRecency: vi.fn() }, trimmed: "@Avery Helper read this", reply: { text: "Quoted" },
       clearDraft: (update: (current: string) => string) => { draft = update(draft); },
       setReplyTo: (update: (current: unknown) => unknown) => { quote = update(quote); },
     };
@@ -1486,6 +1494,11 @@ describe("[COMP:app-web/chat-surface] assistant_clearance_below_conversation", (
     expect(draft).toBe("@Avery Helper read this");
     expect(quote).toEqual({ text: "Quoted" });
     expect(scope.sending.rollbackRecency).toHaveBeenCalledOnce();
+    scope.selectedPlan = "aliyun-token-plan";
+    draft = ""; quote = null;
+    evaluate<() => void>(rejected, scope)();
+    expect(draft).toBe(""); expect(quote).toBeNull();
+    scope.selectedPlan = null;
     // Text typed since is never overwritten.
     draft = "Something newer";
     evaluate<() => void>(rejected, scope)();

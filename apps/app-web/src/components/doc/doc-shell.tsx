@@ -901,7 +901,7 @@ export function DocShell({ workspaceId, assistantId }: ShellProps) {
     },
   ) {
     const targetAssistantId = opts.assistantId ?? assistantId;
-    if (!targetAssistantId) return;
+    if (!targetAssistantId || !currentUserInfo?.id || getUserInfo()?.id !== currentUserInfo.id) return false;
     const trimmed = text.trim();
     if (
       !trimmed &&
@@ -910,7 +910,7 @@ export function DocShell({ workspaceId, assistantId }: ShellProps) {
     ) {
       return;
     }
-    stashChatHandoff({
+    const requestId = stashChatHandoff({
       workspaceId,
       assistantId: targetAssistantId,
       text: trimmed,
@@ -921,7 +921,9 @@ export function DocShell({ workspaceId, assistantId }: ShellProps) {
         : {}),
       ts: Date.now(),
     });
-    router.push(personalChatHandoffPath(workspaceId, targetAssistantId));
+    if (!requestId) return false;
+    router.push(personalChatHandoffPath(workspaceId, targetAssistantId, requestId));
+    return true;
   }
 
   // Sidebar page mutations (add-child / rename / rename-value / duplicate /
@@ -1212,6 +1214,7 @@ export function DocShell({ workspaceId, assistantId }: ShellProps) {
             {/* Page's own blank-tab view. Mini-app navigation resumes a cached
                 page when one exists; this is the cold/no-position fallback. */}
             <EmptyPageLanding
+              key={JSON.stringify([workspaceId, currentUserInfo?.id])}
               workspaceId={workspaceId}
               assistantId={assistantId}
               cards={landingCards}

@@ -16,6 +16,8 @@
  * [COMP:app-web/chat-handoff]
  */
 
+import { currentOfflineWriteAuthority } from "./offline/application-write-authority";
+
 export const CHAT_HANDOFF_EVENT = "sidan:chat-handoff";
 
 export type PendingChatHandoff = {
@@ -44,9 +46,21 @@ export const CHAT_HANDOFF_TTL_MS = 3 * 60 * 1000;
 
 const inMemory = new Map<string, PendingChatHandoff>();
 
-function storageKey(workspaceId: string): string {
-  return `sidan:chat-handoff:${workspaceId}`;
+/** Never consume a legacy workspace-only prompt: its author is unknown. */
+export function chatHandoffScope(workspaceId: string): string | null {
+  const owner = currentOfflineWriteAuthority(workspaceId);
+  if (!owner) return null;
+  return `sidan:chat-handoff:${[owner.apiOrigin, owner.viewerId, workspaceId].map(encodeURIComponent).join(":")}`;
 }
+if (typeof window !== "undefined") window.addEventListener("brian:local-data-cleared", () => {
+  inMemory.clear();
+  try {
+    const storage = store();
+    if (storage) for (const key of Object.keys(storage)) {
+      if (key.startsWith("sidan:chat-handoff:")) storage.removeItem(key);
+    }
+  } catch { /* Storage may be unavailable in private browsing. */ }
+});
 
 function store(): Storage | null {
   try {
@@ -111,10 +125,12 @@ export function isPendingChatHandoffFresh(
 export function stashChatHandoff(handoff: PendingChatHandoff): string | null {
   const normalized = parsePendingChatHandoff(JSON.stringify({ ...handoff, requestId: handoff.requestId ?? crypto.randomUUID() }));
   if (!normalized) return null;
-  inMemory.set(normalized.workspaceId, normalized);
+  const key = chatHandoffScope(normalized.workspaceId);
+  if (!key) return null;
+  inMemory.set(key, normalized);
   try {
     store()?.setItem(
-      storageKey(normalized.workspaceId),
+      key,
       JSON.stringify(normalized),
     );
   } catch {
@@ -131,18 +147,20 @@ export function takeChatHandoff(
   workspaceId: string,
   nowMs: number,
 ): PendingChatHandoff | null {
-  const memory = inMemory.get(workspaceId) ?? null;
-  inMemory.delete(workspaceId);
+  const key = chatHandoffScope(workspaceId);
+  if (!key) return null;
+  const memory = inMemory.get(key) ?? null;
+  inMemory.delete(key);
 
   let raw: string | null = null;
   const s = store();
   try {
-    raw = s?.getItem(storageKey(workspaceId)) ?? null;
+    raw = s?.getItem(key) ?? null;
   } catch {
     raw = null;
   }
   try {
-    s?.removeItem(storageKey(workspaceId));
+    s?.removeItem(key);
   } catch {
     // Already consumed from memory; there is nothing else to do.
   }

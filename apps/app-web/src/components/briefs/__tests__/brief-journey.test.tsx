@@ -28,7 +28,7 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ push: nav.push, replace:
 vi.mock('@/contexts/primary-assistant', () => ({ usePrimaryAssistant: () => ({ assistantId: 'a-primary', resolved: true, refresh: () => {} }) }));
 vi.mock('@/lib/chat-handoff', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/chat-handoff')>()),
-  stashChatHandoff: nav.stash,
+  chatHandoffScope: () => 'viewer', stashChatHandoff: nav.stash,
 }));
 const emptyWork = { scope: { kind: 'project', id: 'atlas' }, viewer: { memberId: 'm1' },
   sections: { needsYou: [], myWork: [], needsAssignment: [] }, counts: { needsYou: 0, myWork: 0, needsAssignment: 0 }, generatedAt: '2026-10-13T00:00:00Z' };
