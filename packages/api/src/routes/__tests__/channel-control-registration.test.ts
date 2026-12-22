@@ -11,6 +11,16 @@ const scope = { channelType: 'telegram', integrationId: 'integration', conversat
 afterEach(() => { vi.restoreAllMocks(); vi.clearAllMocks() })
 
 describe('pipeline active turn lifetime', () => {
+  it('consumes a handled Feishu callback without replying to a retired card', async () => {
+    mocks.answer.mockResolvedValueOnce({ kind: 'handled', reply: '' })
+    const sendResponse = vi.fn()
+    await processChannelMessage({ abortController: new AbortController(), channelType: 'feishu',
+      assistant: { id: 'assistant' }, hooks: { sendResponse } } as unknown as ChannelPipelineParams)
+    expect(mocks.answer).toHaveBeenCalledOnce()
+    expect(sendResponse).not.toHaveBeenCalled()
+    expect(mocks.session).not.toHaveBeenCalled()
+  })
+
   it.each([{ kind: 'continue' as const }, { kind: 'continue' as const, questionAnswer: 'Approve' }])(
     'reuses pre-media admission %j instead of consuming the reply twice', async admittedAnswerContext => {
       const sentinel = new Error('reached conversation session')

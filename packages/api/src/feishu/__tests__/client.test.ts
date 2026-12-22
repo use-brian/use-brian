@@ -6,6 +6,8 @@ import {
   feishuDomainForBrand,
   validateFeishuCredentials,
 } from '../client.js'
+import { sendPermission } from '../permissions.js'
+import { copy, toolActivity, toolTimeline } from '../presentation.js'
 import { FeishuTurnCard } from '../turn-card.js'
 import { sdkTransport } from './sdk-transport.js'
 
@@ -16,8 +18,6 @@ function fakeFactory(response: unknown = {
   const channel = {
     send: vi.fn(async () => ({ messageId: 'om_sent' })),
     editMessage: vi.fn(async () => {}),
-    updateCard: vi.fn(async () => {}),
-    recallMessage: vi.fn(async () => {}),
     addReaction: vi.fn(async () => 'reaction_1'),
     removeReactionByEmoji: vi.fn(async () => true),
     fetchMessage: vi.fn(async () => ({ chatId: 'oc_chat' })),
@@ -27,7 +27,11 @@ function fakeFactory(response: unknown = {
     })),
     rawClient: {
       request: vi.fn(async () => response),
-      im: { v1: { message: { update: vi.fn(async () => ({ code: 0, msg: 'ok' })) } } },
+      im: { v1: { message: {
+        update: vi.fn(async () => ({ code: 0, msg: 'ok' })),
+        patch: vi.fn(async () => ({ code: 0 })),
+        delete: vi.fn(async () => ({ code: 0 })),
+      } } },
     },
   }
   const factory = vi.fn(() => channel) as unknown as FeishuChannelFactory
@@ -106,6 +110,72 @@ describe('[COMP:channels/feishu] protected REST dispatch', () => {
     await expect(api.send('oc_chat', { file: { source: Buffer.from('file'), fileName: 'note.txt' } }, target)).rejects.toBe(revoked)
     expect(request.mock.calls.map(([call]) => new URL(call.url).pathname)).toEqual(['/open-apis/im/v1/files'])
     expect(assertCurrent).toHaveBeenCalledTimes(2)
+  })
+
+  const permission = { toolName: 'tool', toolCallId: 'call', serverName: 'server', description: 'details', input: {} }
+
+  it('keeps all large permission details in bounded posts and retires them with the one prompt', async () => {
+    const { factory, request } = sdkTransport()
+    const api = createFeishuApi(credentials, factory, { ...target, assertCurrent: async () => {} })
+    const body = '星'.repeat(2999) + '🌟\n' + '月'.repeat(9100)
+    for (let i = 0; i < 6; i++) request.mockResolvedValueOnce({ code: 0, data: { message_id: `om_${i}` } })
+    const prompt = await sendPermission(api, 'oc_chat', target, { ...permission, displayLines: [body] })
+    expect(prompt.messageId).toBe('om_5')
+    const messages = request.mock.calls.map(([call]) => call.data as { msg_type: string; content: string })
+    expect(messages.map(m => m.msg_type)).toEqual(['post', 'post', 'post', 'post', 'post', 'interactive'])
+    expect(messages.every(m => Buffer.byteLength(m.content) < 30_000)).toBe(true)
+    expect(messages.slice(0, -1).map(m => JSON.parse(m.content).zh_cn.content[0][0].text).join('')).toBe(body)
+    await prompt.retire()
+    expect(request.mock.calls.filter(([call]) => call.method.toUpperCase() === 'DELETE')
+      .map(([call]) => call.url.split('/').at(-1)).sort()).toEqual(['om_0', 'om_1', 'om_2', 'om_3', 'om_4', 'om_5'])
+  })
+
+  it('checks the original recipient on recall and a provider-denied recall fallback', async () => {
+    const { factory, request } = sdkTransport()
+    const assertCurrent = vi.fn(async () => {})
+    const api = createFeishuApi(credentials, factory, { ...target, assertCurrent })
+    request.mockResolvedValueOnce({ code: 0, data: { message_id: 'om_permission' } })
+    const prompt = await sendPermission(api, 'oc_chat', target, permission)
+    request.mockResolvedValueOnce({ code: 99991672 })
+    await prompt.retire()
+    expect(request.mock.calls.map(([call]) => [call.method.toUpperCase(), new URL(call.url).pathname])).toEqual([
+      ['POST', '/open-apis/im/v1/messages/om_original/reply'],
+      ['DELETE', '/open-apis/im/v1/messages/om_permission'],
+      ['PATCH', '/open-apis/im/v1/messages/om_permission'],
+    ])
+    expect(assertCurrent).toHaveBeenCalledTimes(3)
+    const sent = JSON.parse((request.mock.calls[0][0].data as { content: string }).content)
+    expect(sent.config.update_multi).toBe(true)
+    const updated = JSON.parse((request.mock.calls[2][0].data as { content: string }).content)
+    expect(updated.config.update_multi).toBe(true)
+    expect(updated.elements).toEqual([{ tag: 'markdown', content: copy.closed.en_us, i18n_content: copy.closed }])
+  })
+
+  it('keeps multilingual CardKit progress out of the single-string answer stream', async () => {
+    vi.useFakeTimers()
+    try {
+      const { factory, request } = sdkTransport()
+      request.mockResolvedValueOnce({ code: 0, data: { card_id: 'card_progress' } })
+      const api = createFeishuApi(credentials, factory, { ...target, assertCurrent: vi.fn() })
+      const card = await FeishuTurnCard.open(api, 'oc_chat', copy.thinking, target)
+      card!.status(toolTimeline([{ label: toolActivity('webSearch', { query: 'café' }), done: false }]))
+      await vi.advanceTimersByTimeAsync(600)
+      await card!.finish('Original answer')
+      const calls = request.mock.calls.map(([call]) => call)
+      const initial = JSON.parse((calls[0].data as { data: string }).data)
+      expect(initial.config.summary.i18n_content).toMatchObject({ zh_cn: '正在思考…', ja_jp: '考えています…' })
+      const snapshot = JSON.parse((calls[2].data as { card: { data: string } }).card.data)
+      expect(snapshot.config.streaming_mode).toBe(true)
+      expect(snapshot.body.elements[0].i18n_content).toEqual({
+        en_us: '⏳ Searching "café"', zh_cn: '⏳ 搜索网页 · café', zh_tw: '⏳ 搜尋網頁 · café',
+        zh_hk: '⏳ 搜尋網頁 · café', ja_jp: '⏳ ウェブ検索 · café',
+      })
+      expect(calls[3]).toMatchObject({ url: expect.stringMatching(/elements\/turn\/content$/),
+        data: { content: 'Original answer', sequence: 2 } })
+      const final = JSON.parse((calls[4].data as { card: { data: string } }).card.data)
+      expect(final.body.elements).toEqual([{ tag: 'markdown', element_id: 'turn', content: 'Original answer' }])
+      expect(final.config.streaming_mode).toBe(false)
+    } finally { vi.useRealTimers() }
   })
 
   it('checks a queued CardKit update after permission changes', async () => {
@@ -248,8 +318,10 @@ describe('[COMP:channels/feishu] official SDK client', () => {
     const downloaded = await api.downloadResource('om_5', 'file_1', 'file')
 
     expect(channel.editMessage).toHaveBeenCalledWith('om_1', 'updated')
-    expect(channel.updateCard).toHaveBeenCalledWith('om_2', { elements: [] })
-    expect(channel.recallMessage).toHaveBeenCalledWith('om_3')
+    expect(channel.rawClient.im.v1.message.patch).toHaveBeenCalledWith({
+      path: { message_id: 'om_2' }, data: { content: JSON.stringify({ elements: [] }) },
+    })
+    expect(channel.rawClient.im.v1.message.delete).toHaveBeenCalledWith({ path: { message_id: 'om_3' } })
     expect(channel.addReaction).toHaveBeenCalledWith('om_4', 'EYES')
     expect(channel.removeReactionByEmoji).toHaveBeenCalledWith('om_4', 'EYES')
     expect(channel.fetchMessage).toHaveBeenCalledWith('om_4')

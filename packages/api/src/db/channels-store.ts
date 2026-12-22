@@ -529,6 +529,49 @@ export async function deleteChannel(userId: string, channelId: string): Promise<
 
 // ── Channel-assistant routing (RLS-gated) ──────────────────────
 
+/**
+ * Owner/admin projection for the routing picker. Linked identities are private
+ * system data. Resolve only live workspace members on observed private chats
+ * of the requested channels, without copying names into shared config.
+ */
+export async function listFeishuPrivateChatsForRouting(
+  actorId: string, workspaceId: string, channelIds: string[], assistantId?: string,
+): Promise<Array<{ channelId: string; chatId: string; memberId: string; name: string }>> {
+  if (!channelIds.length) return []
+  const result = await query<{ channelId: string; chatId: string; memberId: string; name: string }>(`
+    WITH candidates AS (
+      SELECT c.id, li.metadata->>'channelId' AS chat_id, li.user_id,
+        count(*) OVER (PARTITION BY c.id, li.metadata->>'channelId') AS matches
+      FROM channels c
+      JOIN workspace_members actor ON actor.workspace_id=c.workspace_id AND actor.user_id=$1
+        AND actor.role IN ('owner','admin')
+      JOIN channel_integrations ci ON ci.channel_id=c.id AND ci.channel_type='feishu' AND ci.status='active'
+      JOIN linked_identities li ON li.provider='feishu'
+        AND li.metadata->>'reason' IS DISTINCT FROM 'email-discovery'
+        AND nullif(li.metadata->>'channelId','') IS NOT NULL
+        AND ci.config->'seenChats' @> jsonb_build_array(jsonb_build_object(
+          'chatId',li.metadata->>'channelId','chatType','p2p'))
+      WHERE c.workspace_id=$2 AND c.id=ANY($3::uuid[]) AND c.channel_type='feishu' AND c.status='active'
+        AND CASE WHEN li.metadata ? 'integrationId' THEN
+          li.metadata->>'integrationId'=ci.id::text AND li.metadata->>'chatType'='p2p'
+        ELSE
+          -- Older claims have a chat ID but no bot ID. Never guess between bots.
+          NOT EXISTS (SELECT 1 FROM channel_integrations other
+            WHERE other.id<>ci.id AND other.channel_type='feishu' AND other.status='active'
+              AND other.config->'seenChats' @> jsonb_build_array(jsonb_build_object('chatId',li.metadata->>'channelId')))
+        END
+    )
+    SELECT c.id AS "channelId", c.chat_id AS "chatId", u.id AS "memberId", btrim(u.name) AS name
+    FROM candidates c
+    JOIN workspace_members m ON m.workspace_id=$2 AND m.user_id=c.user_id
+    JOIN users u ON u.id=m.user_id AND u.deleted_at IS NULL
+    WHERE c.matches=1 AND nullif(btrim(u.name),'') IS NOT NULL
+      AND ($4::uuid IS NULL OR (public.assistant_visible_to_member($1,$4)
+        AND public.assistant_visible_to_member(u.id,$4)))`,
+  [actorId, workspaceId, channelIds, assistantId ?? null])
+  return result.rows
+}
+
 /** List the assistant routing rows for a channel the user can see. */
 export async function listChannelAssistants(
   userId: string,

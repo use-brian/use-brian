@@ -31,6 +31,12 @@ export class ChannelInteractions extends ChannelConfirmations {
   /** Room turn key -> the provider sender id of the person who addressed it. */
   private readonly roomAddressers = new Map<string, string>()
 
+  override register(...[scope, request, resolver, signal]: Parameters<ChannelConfirmations['register']>) {
+    // Restrict both typed and native replies before the prompt goes on the wire.
+    return super.register(scope, scope.channelType === 'feishu'
+      ? { ...request, allowPersistentApproval: false } : request, resolver, signal)
+  }
+
   registerTurn(scope: ChannelInteractionScope, controller: AbortController,
     options: { messageId?: string; onAbort: () => unknown; addresserId?: string }): () => void {
     const key = scopeKey(scope)
@@ -93,6 +99,17 @@ export class ChannelInteractions extends ChannelConfirmations {
   async handleRoom(scope: ChannelInteractionScope, event: Parameters<ChannelConfirmations['handle']>[1],
     actor: { senderId: string; isAdmin: () => Promise<boolean> }): Promise<ReturnType<ChannelConfirmations['handle']>> {
     if (event.kind === 'text' && this.handleStop(scope, event.text)) return { handled: true, status: 'resolved', decision: 'deny' }
+    if (scope.channelType === 'feishu' && event.kind === 'action') {
+      const id = event.sourceMessageId
+      const original = id && this.boundMessageScope(scope, id)
+      if (!original) return { handled: false, status: 'message' }
+      const addresser = this.roomAddressers.get(scopeKey(original))
+      if (!addresser || (addresser !== actor.senderId && !await actor.isAdmin())
+        || this.boundMessageScope(scope, id) !== original || this.roomAddressers.get(scopeKey(original)) !== addresser) {
+        return { handled: true, status: 'unavailable' }
+      }
+      return this.handle(original, event)
+    }
     const addresser = this.roomAddressers.get(scopeKey(scope))
     if (addresser !== undefined && addresser !== actor.senderId && !(await actor.isAdmin())) {
       return { handled: false, status: 'message' }
@@ -104,10 +121,14 @@ export class ChannelInteractions extends ChannelConfirmations {
 export const channelConfirmations = new ChannelInteractions()
 export type { ChannelInteractionScope }
 
+export function confirmationDetails(request: Omit<ToolConfirmationRequest, 'classification'>): string {
+  return request.displayLines?.join('\n') || formatConfirmationInput(request.input).join('\n') || request.description || ''
+}
+
 /** Business content is shared; adapters choose native actions or readable replies. */
 export function confirmationMessage(request: Omit<ToolConfirmationRequest, 'classification'>,
   options?: { compactDetails?: boolean }): OutgoingMessage {
-  const details = request.displayLines?.join('\n') || formatConfirmationInput(request.input).join('\n') || request.description || ''
+  const details = confirmationDetails(request)
   const title = getToolDisplayName(request.toolName)
   const question = `Allow this action?\nReply: approve / deny${request.allowPersistentApproval ? ' / always allow / always deny' : ''}`
   return {

@@ -19,7 +19,24 @@ function resolver(): ConfirmationResolver & { resolve: ReturnType<typeof vi.fn> 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks() })
 
-describe('ChannelConfirmations', () => {
+describe('[COMP:mcp/confirmation-events] ChannelConfirmations', () => {
+  it.each(['timeout', 'abort', 'decision', 'clear'] as const)('disposes a bound prompt once on %s', async reason => {
+    const registry = new ChannelConfirmations()
+    const r = resolver()
+    const controller = new AbortController()
+    const dispose = registry.register(scope, request, r, controller.signal)
+    const cleanup = vi.fn(async () => { throw new Error('provider unavailable') })
+    expect(registry.bindMessage(scope, 'call', 'card', cleanup)).toBe(true)
+    if (reason === 'timeout') await vi.advanceTimersByTimeAsync(300_000)
+    if (reason === 'abort') controller.abort()
+    if (reason === 'decision') registry.handle(scope, yes)
+    if (reason === 'clear') registry.clear(r)
+    dispose()
+    await Promise.resolve()
+    expect(cleanup).toHaveBeenCalledOnce()
+    expect(r.resolve).toHaveBeenCalledTimes(reason === 'clear' ? 0 : 1)
+  })
+
   describe('native delivery provenance', () => {
     const nativeScope = { ...scope, sessionId: undefined }
     const nativeClick: NormalizedConfirmationEvent = { ...click, sourceMessageId: 'card' }

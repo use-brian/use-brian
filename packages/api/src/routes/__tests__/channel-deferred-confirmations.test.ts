@@ -60,7 +60,7 @@ describe('message-bound callback thread recovery', () => {
   }
   it('recovers the real thread for an exact source card and resolves once', async () => {
     const { params, resolver, store } = threadedFixture()
-    expect(await maybeHandleChannelDeferredConfirmation(params)).toBe('Allowed')
+    expect(await maybeHandleChannelDeferredConfirmation(params)).toBe('')
     expect(resolver.resolve).toHaveBeenCalledExactlyOnceWith('call', 'allow')
     expect(store.markResolved).toHaveBeenCalledWith('call', 'allow')
     expect(await maybeHandleChannelDeferredConfirmation(params)).toContain('unavailable')

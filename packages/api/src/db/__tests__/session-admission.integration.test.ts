@@ -88,6 +88,64 @@ async function pairedSharedInsert(f: Awaited<ReturnType<typeof fixture>>, patch:
 }
 
 describe('[COMP:api/feishu-route] member access at the receiving session', () => {
+  it('offers only current verified private chats for this bot and rechecks access on selection', async () => {
+    const f = await fixture()
+    const { listFeishuPrivateChatsForRouting } = await import('../channels-store.js')
+    const chatId = 'oc_' + randomUUID()
+    await pool.query("UPDATE users SET name='Fixture member' WHERE id=$1", [f.member])
+    const bot = async () => {
+      const channelId = (await pool.query("INSERT INTO channels(workspace_id,channel_type,display_name) VALUES($1,'feishu',$2) RETURNING id", [f.w, randomUUID()])).rows[0].id
+      const integrationId = (await pool.query(`INSERT INTO channel_integrations(channel_id,channel_type,credentials,config)
+        VALUES($1,'feishu',decode('00','hex'),$2) RETURNING id`, [channelId, { seenChats: [{ chatId, chatType: 'p2p' }] }])).rows[0].id
+      return { channelId, integrationId }
+    }
+    const { channelId, integrationId } = await bot()
+    const list = (actor = f.owner, assistant?: string) => listFeishuPrivateChatsForRouting(actor, f.w, [channelId], assistant)
+    const link = await pool.query(`INSERT INTO linked_identities(user_id,provider,provider_id,metadata)
+      VALUES($1,'feishu',$2,$3) RETURNING id`, [f.member, 'ou_' + randomUUID(), { channelId: chatId }])
+    const metadata = (fields: Record<string, string>) => pool.query('UPDATE linked_identities SET metadata=$2 WHERE id=$1',
+      [link.rows[0].id, { channelId: chatId, ...fields }])
+    const expected = [{ channelId, memberId: f.member, chatId, name: 'Fixture member' }]
+    expect(await list()).toEqual(expected) // existing private claim, before integration IDs
+    expect(await list(f.member)).toEqual([])
+    await metadata({ reason: 'email-discovery' })
+    expect(await list()).toEqual([])
+    const other = await bot()
+    await metadata({})
+    expect(await list()).toEqual([]) // ambiguous legacy claim
+    await metadata({ integrationId, chatType: 'group' })
+    expect(await list()).toEqual([])
+    await metadata({ integrationId, chatType: 'p2p' })
+    expect(await listFeishuPrivateChatsForRouting(f.owner, f.w, [other.channelId])).toEqual([])
+    expect(await list(f.owner, f.assistant)).toEqual(expected)
+    const { channelsRoutes } = await import('../../routes/channels.js')
+    const { createWorkspaceStore } = await import('../workspace-store.js')
+    const { createDbChannelIntegrationStore } = await import('../channel-integrations.js')
+    const { resolveRoutingForSurface } = await import('../channels-store.js')
+    const app = express()
+    app.use(express.json())
+    app.use((req, _res, next) => { req.userId = f.owner; next() })
+    app.use('/api', channelsRoutes({
+      workspaceStore: createWorkspaceStore(),
+      integrationStore: createDbChannelIntegrationStore(Buffer.alloc(32)),
+    }))
+    const url = `/api/workspaces/${f.w}/channels/${channelId}`
+    const detail = await request(app).get(url).expect(200)
+    expect(detail.body.channel.feishuPrivateChats).toEqual([{ chatId, memberId: f.member, name: 'Fixture member' }])
+    const selection = { assistantId: f.assistant, externalSurfaceId: chatId, feishuMemberId: f.member }
+    await request(app).post(url + '/assistants').send(selection).expect(200)
+    expect(await resolveRoutingForSurface(channelId, chatId)).toMatchObject({ assistantId: f.assistant })
+    expect(await resolveRoutingForSurface(other.channelId, chatId)).toBeNull()
+    await pool.query('UPDATE assistants SET blocked_user_ids=ARRAY[$2::uuid] WHERE id=$1', [f.assistant, f.member])
+    expect(await list(f.owner, f.assistant)).toEqual([])
+    await request(app).post(url + '/assistants').send(selection).expect(409)
+    await pool.query("UPDATE channel_integrations SET config=$2 WHERE id=$1", [integrationId, { seenChats: [{ chatId, chatType: 'group' }] }])
+    expect(await list()).toEqual([])
+    await pool.query("UPDATE channel_integrations SET config=$2 WHERE id=$1", [integrationId, { seenChats: [{ chatId, chatType: 'p2p' }] }])
+    await pool.query('DELETE FROM linked_identities WHERE id=$1', [link.rows[0].id])
+    expect(await list()).toEqual([])
+  })
+
   it('changes the default in place and keeps a private exception out of the member directory', async () => {
     const f = await fixture()
     const { attachAssistant, listChannelAssistants, resolveRoutingForSurface } = await import('../channels-store.js')

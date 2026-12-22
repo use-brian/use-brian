@@ -44,6 +44,8 @@ type SearchableSelectProps = {
   items: SearchableSelectItem[];
   placeholder?: string;
   searchPlaceholder?: string;
+  /** Also match public identifiers, such as channel destinations. */
+  searchValue?: boolean;
   emptyMessage?: string;
   disabled?: boolean;
   className?: string;
@@ -63,8 +65,8 @@ type SearchableSelectProps = {
    * (the pattern base-ui documents for creatable comboboxes).
    */
   onCreate?: (value: string) => void;
-  /** Label for the create row, e.g. `(q) => \`Create "\${q}"\``. */
-  createLabel?: (query: string) => string;
+  /** Return null to hide creation for an invalid query. Example: `(q) => \`Create "\${q}"\``. */
+  createLabel?: (query: string) => string | null;
 };
 
 /** Marks the injected create row; never a real item value. */
@@ -76,6 +78,7 @@ export function SearchableSelect({
   items,
   placeholder = "Select...",
   searchPlaceholder = "Search...",
+  searchValue = false,
   emptyMessage = "No results found.",
   disabled,
   className,
@@ -92,22 +95,22 @@ export function SearchableSelect({
   // any other; its label contains the query, so the built-in filter keeps it.
   const typed = query.trim();
   const alreadyExists = items.some(
-    (i) => i.label.trim().toLocaleLowerCase() === typed.toLocaleLowerCase(),
+    (i) => i.label.trim().toLocaleLowerCase() === typed.toLocaleLowerCase()
+      || (searchValue && i.value === typed),
   );
-  const itemsForView =
-    onCreate && createLabel && typed !== "" && !alreadyExists
-      ? [
-          ...items,
-          { value: `${CREATE_VALUE_PREFIX}${typed}`, label: createLabel(typed) },
-        ]
-      : items;
+  const createText = onCreate && typed && !alreadyExists ? createLabel?.(typed) : null;
+  const itemsForView = createText
+    ? [...items, { value: `${CREATE_VALUE_PREFIX}${typed}`, label: createText }]
+    : items;
 
   // Base UI freezes its internal filter during the exit animation. Reopening
   // before it unmounts must use the current input and current options.
   const { contains } = Combobox.useFilter();
   const filteredItems = React.useMemo(
-    () => typed ? itemsForView.filter(item => contains(item.label, typed)) : itemsForView,
-    [itemsForView, typed, contains],
+    () => typed ? itemsForView.filter(item =>
+      contains(item.label, typed) || (searchValue && contains(item.value, typed)),
+    ) : itemsForView,
+    [itemsForView, typed, contains, searchValue],
   );
   const selected = items.find((i) => i.value === value) ?? null;
 

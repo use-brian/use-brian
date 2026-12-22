@@ -132,6 +132,8 @@ export type Channel = {
   integrationProvider?: "cloud_api" | null;
   /** Per-integration behavior config — null when the channel has no integration. */
   config: ChannelIntegrationConfig | null;
+  /** Current routing managers only. Never part of the editable channel config. */
+  feishuPrivateChats?: Array<{ chatId: string; name: string; memberId: string }>;
 };
 
 export type ChannelAssistant = {
@@ -921,9 +923,11 @@ export async function attachChannelAssistant(
   assistantId: string,
   externalSurfaceId: string | null,
   modelAlias?: ChannelModelAlias,
+  feishuMemberId?: string,
 ): Promise<ChannelAssistant> {
   const body: Record<string, unknown> = { assistantId, externalSurfaceId };
   if (modelAlias) body.modelAlias = modelAlias;
+  if (feishuMemberId && externalSurfaceId) body.feishuMemberId = feishuMemberId;
   const res = await authFetch(
     `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/channels/${encodeURIComponent(channelId)}/assistants`,
     {

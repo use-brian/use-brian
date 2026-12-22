@@ -5,6 +5,27 @@ const scope = { channelType: 'slack', integrationId: 'integration', conversation
 const prompt = { toolCallId: 'call', toolName: 'tool', serverName: 'server', input: { detail: 'input fallback' }, description: '', classification: null }
 
 describe('shared channel controls', () => {
+  it('does not consume a replaced Feishu room card after a pending admin check', async () => {
+    const service = new ChannelInteractions()
+    const room = { ...scope, channelType: 'feishu', senderId: '*room*' }
+    const end = service.registerTurn(room, new AbortController(), { addresserId: 'original', onAbort: vi.fn() })
+    const resolve = vi.fn()
+    let dispose = service.register(room, prompt, { resolve } as never)
+    service.bindMessage(room, 'call', 'card')
+    try {
+      const result = await service.handleRoom({ ...room, sessionId: 'card' },
+        { kind: 'action', sourceMessageId: 'card', data: 'mcp_confirm:call:allow' },
+        { senderId: 'admin', isAdmin: async () => {
+          dispose()
+          dispose = service.register(room, prompt, { resolve } as never)
+          service.bindMessage(room, 'call', 'card')
+          return true
+        } })
+      expect(result.status).toBe('unavailable')
+      expect(resolve).not.toHaveBeenCalled()
+    } finally { dispose(); end() }
+  })
+
   it.each([' stop ', '/STOP', 'cancel', '/cancel', 'abort', '/abort', 'nevermind', '/nevermind', 'never mind', '/never mind'])('consumes %s, denies before abort and acknowledges once', text => {
     const service = new ChannelInteractions()
     const controller = new AbortController()

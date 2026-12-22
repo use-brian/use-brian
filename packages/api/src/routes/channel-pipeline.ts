@@ -1274,7 +1274,10 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   } : undefined
   const answerContext = await resolveChannelAnswerContext(params, questionBinding)
   if (abortController.signal.aborted) return
-  if (answerContext.kind === 'handled') { await hooks.sendResponse(answerContext.reply); return }
+  if (answerContext.kind === 'handled') {
+    if (answerContext.reply) await hooks.sendResponse(answerContext.reply)
+    return
+  }
   const questionAnswer = answerContext.questionAnswer
   const sessionChannelId = params.sessionChannelId ?? channelId
   // A group bound to the assistant's workspace is ONE room every sender
