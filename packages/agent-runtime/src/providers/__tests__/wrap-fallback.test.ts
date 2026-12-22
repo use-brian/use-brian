@@ -191,8 +191,14 @@ describe('[COMP:providers/fallback] wrapFallback — 5xx server-error retry', ()
     expect(response.content).toEqual([{ type: 'text', text: 'fallback output' }])
   })
 
-  it('falls back on 502 / 503 / 504', async () => {
-    for (const status of [502, 503, 504]) {
+  it('does not switch on gateway timeout', async () => {
+    const error = Object.assign(new Error('gateway timeout'), { status: 504 })
+    const wrapped = wrapFallback(makeProvider('primary', { throwError: error }), makeProvider('fallback'))
+    await expect(collectStream(wrapped.stream(makeRequest()))).rejects.toBe(error)
+  })
+
+  it('falls back on 502 / 503', async () => {
+    for (const status of [502, 503]) {
       const wrapped = wrapFallback(
         makeProvider('primary', { throwError: Object.assign(new Error(`${status}`), { status }) }),
         makeProvider('fallback'),
@@ -290,6 +296,12 @@ describe('[COMP:providers/fallback] wrapFallback — both providers fail', () =>
 // ── Custom retryable status list ───────────────────────────────
 
 describe('[COMP:providers/fallback] wrapFallback — custom retryableStatus', () => {
+  it('does not let overrides opt timeouts into fallback', async () => {
+    const error = Object.assign(new Error('gateway timeout'), { status: 504 })
+    const wrapped = wrapFallback(makeProvider('primary', { throwError: error }), makeProvider('fallback'), { retryableStatus: [504] })
+    await expect(collectStream(wrapped.stream(makeRequest()))).rejects.toBe(error)
+  })
+
   it('honors a narrowed retryableStatus list', async () => {
     const primaryErr = Object.assign(new Error('500'), { status: 500 })
     const fallback = makeProvider('fallback')
