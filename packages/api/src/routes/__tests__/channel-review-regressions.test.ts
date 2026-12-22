@@ -53,8 +53,9 @@ it.each(['bound', 'shadow', 'resolver failure', 'no resolver'])('WeChat identity
   app.use('/wechat', wechatRoutes({ connectorSecret: 'secret', tools: new Map(), channelUserStore: mode === 'no resolver' ? undefined : {},
     integrationStore: integrationStore({ bot_token: 'token', base_url: 'https://transport.example', bound_user_id: 'owner-wechat' }),
   } as never))
+  const sender = mode === 'bound' ? 'owner-wechat' : 'other-wechat'
   await request(app).post('/wechat/inbound').set('X-Connector-Secret', 'secret').send({ channelId: 'channel', message: {
-    userId: mode === 'bound' ? 'owner-wechat' : 'other-wechat', channelId: 'peer', messageId: 'message', text: 'hello', isGroupChat: false, timestamp: 1, raw: {},
+    userId: sender, channelId: sender, messageId: 'message', text: 'hello', isGroupChat: false, timestamp: 1, raw: {},
   } }).expect(200)
   await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce())
   expect(mocks.pipeline).not.toHaveBeenCalled()
