@@ -201,9 +201,12 @@ describe.sequential('[COMP:api/turn-kernel] turn routing through the real routes
     } finally { await f.cleanup() }
   })
 
-  it('connects both Coding Plan products, serves private Chat from encrypted settings, then disconnects independently', async () => {
+  it('connects personal Coding Plan and workspace Token Plan, routes an ordinary tier, then disconnects independently', async () => {
     const { createCodingPlanStore } = await import('../../db/personal-qwen-coding-plan.js')
-    const { createCodingPlan } = await import('../../qwen-coding-plan.js')
+    const { createCodingPlan, createWorkspaceTokenPlan } = await import('../../qwen-coding-plan.js')
+    const { createWorkspaceTokenPlanStore } = await import('../../db/workspace-aliyun-token-plan.js')
+    const { createDbWorkspaceCustomLlmEndpointStore } = await import('../../db/workspace-custom-llm-endpoints.js')
+    const { createWorkspaceCustomLlmResolver } = await import('../../custom-llm-runtime.js')
     const { modelMenuRoutes } = await import('../../routes/model-menu.js')
     const { createWorkspaceStore } = await import('../../db/workspace-store.js')
     const { createMeteredProfileStore } = await import('../../db/metered-profile-store.js')
@@ -211,6 +214,7 @@ describe.sequential('[COMP:api/turn-kernel] turn routing through the real routes
     const f = await persistentContextFixture('confidential')
     try {
       const device = (await authSessionStore.create(f.ownerId, { deviceLabel: 'Browser', userAgent: null, ipAddress: null }))!
+      vi.stubEnv('USEBRIAN_EDITION', 'oss') // hosted free plans clamp Pro to Standard
       const requests: Array<{ url: string; bearer: string | null; model: string }> = []
       const fetchFn: typeof fetch = async (url, init) => {
         const body = JSON.parse(String(init?.body))
@@ -224,36 +228,57 @@ describe.sequential('[COMP:api/turn-kernel] turn routing through the real routes
       }
       const key = Buffer.alloc(32, 42)
       const codingPlan = createCodingPlan(createCodingPlanStore(key), { fetchFn })
-      const tokenPlan = createCodingPlan(createCodingPlanStore(key, 'aliyun-token-plan'), { fetchFn })
+      const workspaceStore = createWorkspaceTokenPlanStore(key)
+      const tokenPlan = createWorkspaceTokenPlan(workspaceStore, { fetchFn })
+      const customLlmEndpointStore = createDbWorkspaceCustomLlmEndpointStore(key)
+      const resolveWorkspaceCustomLlm = createWorkspaceCustomLlmResolver(customLlmEndpointStore, { resolveTokenPlan: tokenPlan.resolve })
       const app = express(); app.use(express.json()); app.use((req, _res, next) => {
         req.userId = f.ownerId; req.authSessionId = device.id; req.authVersion = device.authVersion; next()
       })
-      app.use('/api', modelMenuRoutes({ codingPlan, tokenPlan, workspaceStore: createWorkspaceStore(),
+      app.use('/api', modelMenuRoutes({ codingPlan, tokenPlan, customLlmEndpointStore, workspaceStore: createWorkspaceStore(),
         meteredProfileStore: createMeteredProfileStore(), modelDefaultsStore: createWorkspaceModelDefaultsStore(), configuredProviders: new Set() }))
       const calls = { research: 0, topic: 0, split: 0, other: 0, main: 0 }
       app.use('/api/chat', chatRoutes({ provider: provider(FIXED[0]!, calls), systemPrompt: 'Answer.', tools: new Map(),
-        resolveCodingPlan: codingPlan.resolve, resolveTokenPlan: tokenPlan.resolve, memoryStore: createDbMemoryStore(),
+        resolveCodingPlan: codingPlan.resolve, resolveWorkspaceCustomLlm, memoryStore: createDbMemoryStore(),
         capabilityStore: createDbCapabilityStore(), pendingApprovalsStore: createPendingApprovalsStore() }))
       const products = [['qwen-coding-plan', 'https://coding-intl.dashscope.aliyuncs.com/v1'],
         ['aliyun-token-plan', 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1']] as const
-      const path = (plan: string) => `/api/workspaces/${f.workspaceId}/me/${plan}?viewerId=${f.ownerId}`
+      const path = (plan: string) => `/api/workspaces/${f.workspaceId}/${plan === 'qwen-coding-plan' ? 'me/' : ''}${plan}?viewerId=${f.ownerId}`
+      const menu = `/api/models/menu?workspaceId=${f.workspaceId}`
+      const modelAlias = 'aliyun-token-plan:qwen3.7-max'
+      const pro = `/api/workspaces/${f.workspaceId}/model-routes/pro`
+      await request(app).put(pro).send({ modelAlias }).expect(400)
       for (const [plan] of products) {
         await request(app).put(path(plan)).send({ apiKey: `sk-sp-fictional-${plan}` }).expect(200, { enabled: true, connected: true })
       }
+      const { queryWithRLS } = await import('../../db/client.js')
+      const sql = 'SELECT api_key_encrypted FROM workspace_aliyun_token_plan WHERE workspace_id=$1'
+      expect((await queryWithRLS(f.ownerId, sql, [f.workspaceId])).rows[0].api_key_encrypted.includes('sk-sp-')).toBe(false)
+      expect((await queryWithRLS(f.firstId, sql, [f.workspaceId])).rows).toEqual([])
+      expect(await workspaceStore.load(randomUUID())).toBeNull()
+      await expect(workspaceStore.save({ workspaceId: f.workspaceId, userId: f.firstId }, 'sk-sp-fictional')).rejects.toThrow()
+      expect((await request(app).get(menu)).body.managedRouteModels.pro).toContainEqual(expect.objectContaining({ alias: modelAlias }))
+      await request(app).put(pro).send({ modelAlias }).expect(200)
+      expect((await request(app).get(menu)).body.modelRoutes).toContainEqual(expect.objectContaining({ tier: 'pro', modelAlias }))
+      expect(await resolveWorkspaceCustomLlm({ workspaceId: f.workspaceId, requestedTier: 'pro', allowManagedRoutes: false })).toBeNull()
       for (const [plan, url] of products) {
+        const beijing = plan === 'aliyun-token-plan'
         await request(app).get(path(plan)).expect(200, { enabled: true, connected: true })
         const turn = await request(app).post('/api/chat').send({ workspaceId: f.workspaceId, assistantId: f.assistantId,
-          channelId: randomUUID(), sessionAudience: 'personal', appOrigin: 'chat', model: plan, codingPlanViewerId: f.ownerId, message: 'thanks' })
+          channelId: randomUUID(), sessionAudience: 'personal', appOrigin: 'chat', message: 'thanks',
+          ...(beijing ? { model: 'pro' } : { model: plan, codingPlanViewerId: f.ownerId }) })
           .buffer(true).parse((res, done) => { let text = ''; res.on('data', data => { text += data }); res.on('end', () => done(null, text)) })
         expect(turn.body).toContain('Reply from the private subscription.')
         expect(turn.body).not.toContain('sk-sp-')
-        expect(requests.at(-1)).toEqual({ url: `${url}/chat/completions`, bearer: `Bearer sk-sp-fictional-${plan}`, model: 'qwen3.7-plus' })
+        expect(requests.at(-1)).toEqual({ url: `${url}/chat/completions`, bearer: `Bearer sk-sp-fictional-${plan}`, model: beijing ? 'qwen3.7-max' : 'qwen3.7-plus' })
         await request(app).delete(path(plan)).expect(200, { enabled: true, connected: false })
         await request(app).get(path(plan)).expect(200, { enabled: true, connected: false })
       }
+      expect((await request(app).get(menu)).body.managedRouteModels.pro).toEqual([])
+      await expect(resolveWorkspaceCustomLlm({ workspaceId: f.workspaceId, requestedTier: 'pro' })).rejects.toThrow('disconnected')
       expect(requests).toHaveLength(4)
       expect(calls.main).toBe(0)
-    } finally { await f.cleanup() }
+    } finally { vi.unstubAllEnvs(); await f.cleanup() }
   })
 
   it.each(['qwen-coding-plan', 'aliyun-token-plan'])('allows only native personal Coding Plan turns (%s) and never substitutes the deployment provider', async (selector) => {

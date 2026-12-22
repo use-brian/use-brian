@@ -50,8 +50,8 @@ import {
 } from '../db/workspace-llm-provider-settings.js'
 import { createDbWorkspaceCustomLlmEndpointStore } from '../db/workspace-custom-llm-endpoints.js'
 import { isSelfManagedProviderEnv } from '../edition.js'
-import { ALIYUN_TOKEN_PLAN } from '@use-brian/shared/model-registry'
-import { createCodingPlan } from '../qwen-coding-plan.js'
+import { createWorkspaceTokenPlanStore } from '../db/workspace-aliyun-token-plan.js'
+import { createCodingPlan, createWorkspaceTokenPlan } from '../qwen-coding-plan.js'
 import { createCodingPlanStore } from '../db/personal-qwen-coding-plan.js'
 import { createWorkspaceCustomLlmResolver } from '../custom-llm-runtime.js'
 import { query } from '../db/client.js'
@@ -154,7 +154,7 @@ export function registerConnectors(scope: ConnectorsScope) {
     }
   })()
   const tokenPlan = env.ALIYUN_TOKEN_PLAN_ENABLED === true && isSelfManagedProviderEnv() && llmProviderEncryptionKey
-    ? createCodingPlan(createCodingPlanStore(llmProviderEncryptionKey, ALIYUN_TOKEN_PLAN.selector), { distill: documentDistill, cache: distillateCache })
+    ? createWorkspaceTokenPlan(createWorkspaceTokenPlanStore(llmProviderEncryptionKey), { distill: documentDistill, cache: distillateCache })
     : undefined
   const codingPlan = env.QWEN_CODING_PLAN_ENABLED === true && isSelfManagedProviderEnv() && llmProviderEncryptionKey
     ? createCodingPlan(createCodingPlanStore(llmProviderEncryptionKey), { distill: documentDistill, cache: distillateCache })
@@ -181,6 +181,7 @@ export function registerConnectors(scope: ConnectorsScope) {
   const resolveWorkspaceCustomLlm = createWorkspaceCustomLlmResolver(customLlmEndpointStore, {
     networkPolicy: customLlmNetworkPolicy,
     managedProvider: provider,
+    resolveTokenPlan: tokenPlan?.resolve,
     documentAdaptation: { distill: documentDistill, cache: distillateCache },
   })
 

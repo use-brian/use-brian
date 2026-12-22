@@ -6,6 +6,7 @@ import { inheritScopeSources } from '@use-brian/agent-runtime/security/source-ev
 import type { CurrentAuthorityBoundary, Tool, ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import { MODEL_REGISTRY, QWEN_CODING_PLAN, ALIYUN_TOKEN_PLAN, isPersonalPlan, registryRow, isRegistryModelAvailable, type ProviderAvailability } from '@use-brian/shared/model-registry'
 import { MODEL_MAP, resolveModel, resolveChatModelSelection, ensureServableModel, tierForModel, backgroundModelFor, chatTierBudget } from '../model-resolution.js'
+import { TOKEN_PLAN_PREFIX } from '../aliyun-token-plan.js'
 import { bindRecordedManagedRoute, decideImageTurnRoute, type ResolvedWorkspaceCustomLlm, type WorkspaceCustomLlmResolver } from '../custom-llm-runtime.js'
 import { isCustomLlmTier } from '../db/workspace-custom-llm-endpoints.js'
 import { bindToolsToAgentAccess, type ToolInvocationEffect } from '../context-scope/agent-access-tools.js'
@@ -519,9 +520,14 @@ export function captureTurnModelPreparation(invocation: TurnModelInvocation, inp
         if (request.selectedCustomModel) {
           const saved = request.selectedCustomModel
           if (workspaceId && !request.selectedLegacyByo && isCustomLlmTier(logicalTier)) {
-            runtime = saved.startsWith('custom:')
-              ? await resolveCustom({ workspaceId, requestedModel: saved, requestedTier: logicalTier, allowDefault: false })
-              : bindRecordedManagedRoute(saved, logicalTier, logicalTier, services.provider)
+            if (saved.startsWith(TOKEN_PLAN_PREFIX)) {
+              // A resumed workspace turn must still have the same exact tier binding.
+              runtime = await resolveCustom({ workspaceId, requestedTier: logicalTier, allowDefault: true })
+            } else {
+              runtime = saved.startsWith('custom:')
+                ? await resolveCustom({ workspaceId, requestedModel: saved, requestedTier: logicalTier, allowDefault: false })
+                : bindRecordedManagedRoute(saved, logicalTier, logicalTier, services.provider)
+            }
           }
           if (runtime?.selector !== saved) throw new Error('The model selected for this suspended turn is no longer available.')
         }

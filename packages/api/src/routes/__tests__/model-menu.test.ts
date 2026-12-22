@@ -79,16 +79,42 @@ describe('[COMP:api/model-menu] personal Coding Plan', () => {
 
   it('keeps Beijing opt-in and subscription mutations independent', async () => {
     const tokenPlan = { ...codingPlan, connect: vi.fn() }
-    const beijing = path.replace('qwen-coding-plan', 'aliyun-token-plan')
+    const beijing = path.replace('me/qwen-coding-plan', 'aliyun-token-plan')
     await request(makeApp({ codingPlan }, true)).put(beijing).send({ apiKey }).expect(404)
     const app = makeApp({ tokenPlan }, true)
     await request(app).put(path).send({ apiKey }).expect(404)
+    await request(app).put(beijing).send({ apiKey }).expect(403)
+    await request(app).delete(beijing).expect(403)
+    expect(tokenPlan.connect).not.toHaveBeenCalled()
+    getRole.mockResolvedValue('admin')
     await request(app).put(beijing).send({ apiKey }).expect(200, { enabled: true, connected: true })
     expect(tokenPlan.connect).toHaveBeenCalledExactlyOnceWith({ userId: 'u1', workspaceId }, apiKey)
     const opaqueKey = 'sk-sp-fictional.a~b+c/d=='
     await request(app).put(beijing).send({ apiKey: ` ${opaqueKey} ` }).expect(200)
     expect(tokenPlan.connect).toHaveBeenLastCalledWith({ userId: 'u1', workspaceId }, opaqueKey)
     expect(codingPlan.connect).not.toHaveBeenCalled()
+  })
+
+  it('offers exact Aliyun routes only to connected workspaces, never to the metered picker', async () => {
+    const tokenPlan = { ...codingPlan, connected: vi.fn().mockResolvedValue(false) }
+    const app = makeApp({ tokenPlan, customLlmEndpointStore: endpointStore as never }, true)
+    const menu = `/api/models/menu?workspaceId=${workspaceId}`
+    const route = `/api/workspaces/${workspaceId}/model-routes/pro`
+    const modelAlias = 'aliyun-token-plan:qwen3.7-max'
+    getRole.mockResolvedValue('admin')
+    expect((await request(app).get(menu)).body.managedRouteModels.pro).not.toContainEqual(expect.objectContaining({ alias: modelAlias }))
+    await request(app).put(route).send({ modelAlias }).expect(400)
+    tokenPlan.connected.mockResolvedValue(true)
+    const { body } = await request(app).get(menu).expect(200)
+    expect(JSON.stringify(body.classes)).not.toContain('aliyun-token-plan:')
+    for (const tier of ['standard','pro','max','research']) {
+      expect(body.managedRouteModels[tier]).toContainEqual(expect.objectContaining({ alias: modelAlias, apiModelId: 'qwen3.7-max', tier, metered: false }))
+    }
+    await request(app).put(route).send({ modelAlias: 'aliyun-token-plan:unknown' }).expect(400)
+    await request(app).put(route).send({ modelAlias: 'qwen3.7-max' }).expect(400)
+    expect(endpointStore.setManagedTierRoute).not.toHaveBeenCalled()
+    await request(app).put(route).send({ modelAlias }).expect(200)
+    expect(endpointStore.setManagedTierRoute).toHaveBeenCalledExactlyOnceWith({ actingUserId: 'u1', workspaceId, tier: 'pro', modelAlias })
   })
 
   it('requires opt-in, membership and the same native viewer after token refresh', async () => {

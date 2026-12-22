@@ -28,7 +28,8 @@ import {homeDepartmentPolicyClassification} from './installation-authentication-
 import {privateMemoryRecordClassification} from './installation-authentication-8406.mjs'
 import {quotaFallbackClassification} from './installation-authentication-8407.mjs'
 import {pageProjectClassification} from './installation-authentication-8408.mjs'
-import {personalPlanClassification,personalPlanRelease} from './installation-authentication-8409.mjs'
+import {personalPlanClassification} from './installation-authentication-8409.mjs'
+import {workspacePlanClassification,workspacePlanRelease} from './installation-authentication-8410.mjs'
 
 import {
  crmSummaryAuthorityEpochs,crmSummaryCredentialRule,crmSummaryDerivedRules,crmSummaryOriginStamps,
@@ -54,6 +55,7 @@ export const rosterRules=Object.freeze({
  'D5-display-fingerprints':'Historical display fingerprint owner. Target rows come from the shipped installer; archived rows are original proof only; signatures must match, fingerprints are never blanket repinned.',
  'D6-enrollment-maintenance':'Conversion enrollment queue. Maintenance state the shipped enrollment trigger re-derives while restored units are imported; archived keys must be a subset of the re-derived keys and the generation counter is installation-local. Re-enrolled units are reconverted idempotently.',
  'D-import-csv-index':'Rebuildable CSV record offsets and private chunk staging. The target recreates these from the authorized source on next use.',
+ 'D-workspace-aliyun-plan':'Workspace Token Plan credentials stay on the issuing installation. An admin reconnects on the target.',
  'D-personal-qwen-plan':'Personal subscriptions stay at the issuing installation. Each member reconnects on the target.',
  'D-recorded-workflow-proposal':'Short-lived workflow authoring capabilities belong to the installation that delivered the proposal. The target starts with empty pending proposals.',
  'D-telegram-input-continuity':'Input recovery records bind the original installation, bot, topic and approval. Source records are not imported into a different installation.',
@@ -229,6 +231,7 @@ const contractRoots=['native_turn_helpers_current()','native_retained_helpers_cu
 const polymorphicLate=['scope_resource_states','scope_derivations','scope_derivation_sources']
 const derivedRule={...crmSummaryDerivedRules,
  personal_qwen_coding_plan:'D-personal-qwen-plan',
+ workspace_aliyun_token_plan:'D-workspace-aliyun-plan',
  recorded_workflow_proposals:'D-recorded-workflow-proposal',
  telegram_group_input_continuity:'D-telegram-input-continuity',verified_email_oauth_grants:'D-mailbox-oauth',
  msgraph_archive_subscriptions:'D-teams-subscription',
@@ -551,7 +554,7 @@ export async function currentHeadClassification(){
  const predecessor=homeClassification(admittedReplyRetentionClassification(nativeQueryClassification(harnessClassificationFrom8334(
   await readFile(here+'portable-restore-roster-8334.json','utf8')))))
  const memory=privateMemoryRecordClassification(homeDepartmentPolicyClassification(recordedProposalClassification(publicationProjectionClassification(predecessor))))
- return personalPlanClassification(pageProjectClassification(quotaFallbackClassification(memory)))
+ return workspacePlanClassification(personalPlanClassification(pageProjectClassification(quotaFallbackClassification(memory))))
 }
 
 async function main(){
@@ -575,7 +578,7 @@ async function main(){
   const target=values.cohort===undefined?rosterPath:here+cohortRosters[values.cohort]
   const inventory=values['current-head']?await currentHeadClassification():JSON.parse(await readFile(values.inventory,'utf8'))
   const roster=await buildRoster(client,inventory)
-  if(values['current-head']&&roster.inventory.ledgerHead!==personalPlanRelease.migration)throw Error('portable_roster_current_head_mismatch: '+roster.inventory.ledgerHead)
+  if(values['current-head']&&roster.inventory.ledgerHead!==workspacePlanRelease.migration)throw Error('portable_roster_current_head_mismatch: '+roster.inventory.ledgerHead)
   if(values.cohort!==undefined&&roster.inventory.ledgerHead!==values.cohort)throw Error('portable_roster_cohort_head_mismatch: '+roster.inventory.ledgerHead)
   const text=JSON.stringify(roster,null,values.cohort ? 1 : 2)+'\n'
   if(values.check){if(await readFile(target,'utf8')!==text)throw Error('portable_roster_stale');console.log('portable restore roster is current: '+target.slice(here.length))}

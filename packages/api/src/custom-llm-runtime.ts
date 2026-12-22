@@ -16,6 +16,7 @@ import { wrapProvider } from '@use-brian/agent-runtime/providers/wrappers.js'
 import { canRouteManagedModel, registryRow, type ChatTierKey } from '@use-brian/shared/model-registry'
 import { isSubscriptionKey, validWorkspaceCredential } from './qwen-plan-credentials.js'
 import { deploymentCapabilities } from './edition.js'
+import { TOKEN_PLAN_PREFIX, tokenPlanModel } from './aliyun-token-plan.js'
 import type {
   WorkspaceCustomLlmProfileRuntime,
   WorkspaceCustomLlmEndpointStore,
@@ -431,7 +432,7 @@ export function turnHasInlineImage(blocks: readonly ContentBlock[]): boolean {
 
 export function decideImageTurnRoute(params: {
   /** The resolved workspace route, or null when none applies. */
-  route: { supportsVision: boolean } | null
+  route: { supportsVision: boolean; selector?: string } | null
   turnHasImage: boolean
   /** The request named `custom:<id>` itself, rather than resolving a tier. */
   explicitCustomSelection: boolean
@@ -439,7 +440,7 @@ export function decideImageTurnRoute(params: {
   builtInServable: boolean
 }): ImageTurnRouteDecision {
   if (!params.route || !params.turnHasImage || params.route.supportsVision) return 'serve_on_route'
-  if (params.explicitCustomSelection || !params.builtInServable) return 'refuse'
+  if (params.explicitCustomSelection || params.route.selector?.startsWith(TOKEN_PLAN_PREFIX) || !params.builtInServable) return 'refuse'
   return 'fall_back_to_builtin'
 }
 
@@ -514,6 +515,7 @@ export function createWorkspaceCustomLlmResolver(
     networkPolicy?: CustomLlmNetworkPolicy
     fetchFn?: typeof fetch
     managedProvider?: LLMProvider
+    resolveTokenPlan?: (workspaceId: string, selector: string) => Promise<LLMProvider>
     /**
      * Ports for `wrapDocumentAdaptation`, the same pair the routing provider
      * receives. A custom route is built here, not by `createRoutingProvider`,
@@ -574,6 +576,18 @@ export function createWorkspaceCustomLlmResolver(
     }
 
     if (managedModel) {
+      // Only a persisted exact workspace route can select this credential.
+      // No global registry alias, deployment fallback or browser-use key.
+      const row = tokenPlanModel(managedModel)
+      if (row) {
+        if (!options?.resolveTokenPlan) throw new Error('Workspace Aliyun Token Plan is unavailable')
+        return {
+          provider: await options.resolveTokenPlan(workspaceId, row.alias), selector: row.alias,
+          modelTier, routeKind: 'managed', providerKeySource: 'user', profileId: null,
+          fallback: inertFallbackState(), supportsVision: row.capabilities.vision,
+          inputTokenLimit: row.contextWindow, maxTokens: row.maxOutput,
+        }
+      }
       return bindRecordedManagedRoute(managedModel, routeTier, modelTier, options?.managedProvider)
     }
 
