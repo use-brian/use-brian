@@ -9,6 +9,8 @@ import { en } from "@/lib/i18n/dictionaries/en";
 import { readSurfaceCache, resetSurfaceCache } from "@/lib/surface-cache";
 import { codingPlanCacheKey } from "@/lib/surface-prefetch";
 import { CodingPlanCard } from "../qwen-coding-plan-card";
+import { confirmDialog } from "@/components/ui/confirm-dialog";
+vi.mock("@/components/ui/confirm-dialog", () => ({ confirmDialog: vi.fn() }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const { authFetch, viewer } = vi.hoisted(() => ({ authFetch: vi.fn(), viewer: { id: "member-a" } }));
@@ -45,6 +47,7 @@ async function click(label: string) {
 
 beforeEach(() => {
   resetSurfaceCache();
+  vi.mocked(confirmDialog).mockReset().mockResolvedValue(false);
   authFetch.mockReset().mockImplementation(async () => response(false));
   viewer.id = "member-a";
   host = document.createElement("div");
@@ -54,27 +57,43 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); resetSurfaceCache(); });
 
 describe("personal Coding Plan connection", () => {
-  it("separates Beijing status, endpoint, prices and limited new-user offers", async () => {
-    const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-20T00:00Z"));
-    try {
-      await show(); await enter("sk-sp-international");
-      await show("one", "aliyun-token-plan");
-      expect(password().value).toBe("");
-      expect(host.textContent).toContain(en.chrome.settingsModal.tokenPlan.warning);
-      for (const price of ["¥39 (¥19.50*) · 20,000 Credits", "¥79 (¥39.50*) · 45,000 Credits", "¥139 · 80,000 Credits", "¥312 · 200,000 Credits"]) {
-        expect(host.textContent).toContain(price);
-      }
-      await enter(secret); authFetch.mockResolvedValueOnce(response(true)); await click(t.connect);
-      expect(authFetch).toHaveBeenLastCalledWith(expect.stringContaining("/me/aliyun-token-plan?viewerId=member-a"), expect.objectContaining({ method: "PUT" }), "member-a");
-      expect(readSurfaceCache(codingPlanCacheKey("one", "member-a", "aliyun-token-plan")).data).toEqual({ enabled: true, connected: true });
-      expect(cached()).toEqual({ enabled: true, connected: false });
-      now.mockReturnValue(Date.parse("2026-12-31T16:00Z"));
-      authFetch.mockResolvedValueOnce(Response.json({ enabled: false, connected: false }));
-      await show("two", "aliyun-token-plan");
-      expect(password()).toBeNull();
-      expect(host.textContent).not.toContain("¥19.50");
-      expect(host.textContent).toContain("¥39 · 20,000 Credits");
-    } finally { now.mockRestore(); }
+  it("shows a direct Beijing key field, verifies only after confirmation, and never renders prices", async () => {
+    const plan = en.chrome.settingsModal.tokenPlan;
+    await show(); await enter("sk-sp-international");
+    await show("one", "aliyun-token-plan");
+    expect(password().value).toBe("");
+    expect(password().labels?.[0].textContent).toBe(plan.key);
+    expect(password().placeholder).toBe(plan.placeholder);
+    expect(host.querySelector('[role="status"]')?.textContent).toBe(t.noKey);
+    expect(host.querySelector('button[type="submit"]')?.hasAttribute("disabled")).toBe(true);
+    expect(host.querySelector("details")).toBeNull();
+    expect(host.textContent).not.toMatch(/¥|Credits|pricing/);
+    await enter(secret); await click(en.workspaceDetailInline.save);
+    expect(confirmDialog).toHaveBeenCalledWith(expect.objectContaining({ description: plan.warning }));
+    expect(authFetch).toHaveBeenCalledTimes(2); // only the two initial status reads
+    expect(password().value).toBe(secret);
+    vi.mocked(confirmDialog).mockResolvedValueOnce(true);
+    authFetch.mockResolvedValueOnce(response(true)); await click(en.workspaceDetailInline.save);
+    expect(authFetch).toHaveBeenLastCalledWith(expect.stringContaining("/me/aliyun-token-plan?viewerId=member-a"), expect.objectContaining({ method: "PUT", body: JSON.stringify({ apiKey: secret }) }), "member-a");
+    expect(password().value).toBe("");
+    expect(password().labels?.[0].textContent).toBe(plan.replace);
+    expect(host.querySelector('[role="status"]')?.textContent).toBe(t.connected);
+    expect(readSurfaceCache(codingPlanCacheKey("one", "member-a", "aliyun-token-plan")).data).toEqual({ enabled: true, connected: true });
+    expect(cached()).toEqual({ enabled: true, connected: false });
+    authFetch.mockResolvedValueOnce(Response.json({ enabled: false, connected: false }));
+    await show("two", "aliyun-token-plan");
+    expect(host.textContent).toBe("");
+  });
+
+  it("cancels confirmation if the workspace changes before approval", async () => {
+    let resolve!: (ok: boolean) => void;
+    vi.mocked(confirmDialog).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    await show("one", "aliyun-token-plan"); await enter(secret); await click(en.workspaceDetailInline.save);
+    await show("two", "aliyun-token-plan");
+    expect(vi.mocked(confirmDialog).mock.calls[0][0].signal?.aborted).toBe(true);
+    await act(async () => resolve(true));
+    expect(authFetch.mock.calls.map(call => call[1].method)).toEqual(["GET", "GET"]);
+    expect(password().value).toBe("");
   });
 
   it("recovers a cold status failure without reflecting the response", async () => {
@@ -95,7 +114,7 @@ describe("personal Coding Plan connection", () => {
     authFetch.mockReturnValueOnce(new Promise<Response>(done => { resolve = done; }));
     await act(async () => { window.dispatchEvent(new Event("online")); });
     authFetch.mockResolvedValueOnce(response(true));
-    await click(t.connect);
+    await click(en.workspaceDetailInline.save);
     expect(authFetch).toHaveBeenLastCalledWith(expect.stringMatching(/\/one\/me\/qwen-coding-plan\?viewerId=member-a$/),
       expect.objectContaining({ method: "PUT", redirect: "error", cache: "no-store", body: JSON.stringify({ apiKey: secret }) }), "member-a");
     await act(async () => resolve(response(false)));
@@ -103,7 +122,7 @@ describe("personal Coding Plan connection", () => {
     expect(cached()).toEqual({ enabled: true, connected: true });
     await enter(secret + "-replacement");
     authFetch.mockResolvedValueOnce(new Response(secret, { status: 422 }));
-    await click(t.replace);
+    await click(en.workspaceDetailInline.save);
     expect(host.querySelector('[role="alert"]')?.textContent).toBe(t.failed);
     expect(cached()).toEqual({ enabled: true, connected: true });
     await click(t.disconnect);
