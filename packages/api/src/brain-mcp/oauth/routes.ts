@@ -504,9 +504,16 @@ export function oauthRoutes(opts: OAuthRoutesOptions): Router {
         res.status(400).json({ error: 'invalid_grant' })
         return
       }
+      // Only registered external services can opt into lost-response recovery.
+      const attempt: unknown = opts.applicationConsent?.audience === 'service' ? req.body.refresh_attempt : undefined
+      if (attempt !== undefined && (typeof attempt !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(attempt))) {
+        res.status(400).json({ error: 'invalid_request' })
+        return
+      }
       const result = await opts.authorizationStore.rotateOnRefresh({
         refreshId: refreshParts.id,
         refreshSecret: refreshParts.secret,
+        ...(typeof attempt === 'string' ? { recovery: { attempt, signingSecret: opts.signingSecret } } : {}),
         clientId: parsed.data.client_id,
       })
       if (!result) {
