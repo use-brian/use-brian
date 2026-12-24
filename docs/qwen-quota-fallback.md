@@ -1,18 +1,22 @@
-# Qwen subscription fallback for chat
+# Model profile fallback for chat
 
-This is an opt-in Brian routing policy, not an Alibaba Cloud billing setting. It is **off by default**. Check [Coding Plan usage restrictions](https://www.alibabacloud.com/help/en/model-studio/coding-plan-faq) first. Alibaba Cloud restricts use in application backends, automated workloads and shared subscriptions. Do not use a Coding Plan key here unless Alibaba Cloud has confirmed your use is permitted. Otherwise use a standard pay-as-you-go endpoint alone.
+Both fallback options are **off by default**. Migration `8412_model_profile_fallback.sql` drops the old connection-wide outage and Qwen quota backup columns. Those settings did not authorize the new combination of destinations and failures. Upgrade the API and database together; older API versions still expect those columns. Re-enable the options you want after upgrading or restoring to a new installation.
 
-## Workspace setup
+## Setup
 
-1. Apply migration `8407_custom_llm_quota_fallback.sql` with the regular API migrations. As a workspace admin, open **Settings → Models → Providers**.
-2. Create two OpenAI-compatible connections with separate keys. For international Coding Plan, use `https://coding-intl.dashscope.aliyuncs.com/v1` and the plan key. For the backup, use the standard Model Studio compatible-mode URL for the PAYG key’s region (for example `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` for Singapore).
-3. Verify a profile with the same model ID on both connections. Both must support tools. If the primary supports images, the backup must too. Make the subscription profile the chat selection or tier default.
-4. On the subscription profile, choose the PAYG profile under **Backup when Qwen subscription quota runs out**. Confirm that the backup may receive the conversation and incur charges. Brian does not impose a PAYG spending cap. Configure billing controls with the provider before enabling this.
+Open **Settings → Models → Providers**. Configure the primary profile, not its connection or routing tier. A profile assigned to multiple tiers has one policy. Workspace owners and admins manage custom profiles, pinned managed models, workspace Gemini models and each Aliyun Token Plan model. The signed-in subscriber manages their own international Qwen Coding Plan policy.
 
-Select **Off** to disable the backup. Deleting the destination also clears the setting. The built-in model outage switch is independent; leave it off if only the two custom endpoints should be used.
+- **Fallback model**: choose another verified workspace profile, or **Off**. A different provider or model ID is fine. The backup must support tools and, if the primary supports images, images too. The configured provider authenticates the custom connection. A key prefix does not establish permission to share a subscription. Deleting the backup clears its selection.
+- **Use deployment provider as fallback**: independently enable the server's configured provider. This switch appears only with a registered environment provider: Gemini API key, Vertex project, DashScope API key or enabled Anthropic API key. A personal subscription, OAuth login, hosted credential pool alone or custom connection does not enable it. Only a compatible deployment model can serve the call.
 
-## Runtime behavior
+Each destination can receive conversation history, attachments and tool results and may charge for usage. Confirm only if sharing is appropriate and your provider permits this use. Set any spending limits with the provider. Brian uses the destination's configured credentials and does not forward the primary's key.
 
-Web and channel chat try the primary on every model call. A [documented allocation error](https://www.alibabacloud.com/help/en/model-studio/error-code) for the five-hour, weekly or monthly window before output starts allows one backup attempt. Ordinary rate limits, concurrency limits and short-term resource throttling do not activate this backup. Brian does not replay a partial answer or follow the backup’s own fallback policy.
+**Alibaba Cloud:** follow the [subscription authorization requirements](qwen-coding-plan.md) before connecting either plan. Verification or a Brian configuration switch is not provider permission. For a PAYG backup, create a verified custom profile using a separate ordinary key and the compatible-mode URL for its region (for example `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` for Singapore).
 
-A backup response triggers a notice. The next call, even a tool follow-up, tries the primary again with the conversation history. This costs an extra failed request while quota remains exhausted, but avoids guessing the reset time. There is no timer or background polling. The policy does not apply to scheduled jobs, the public API or browser-tool credentials.
+## When Brian switches
+
+Each chat model call starts on the primary. If it fails before output, Brian tries the selected custom profile, then the deployment provider if enabled. Unconfigured or unavailable destinations are skipped. The second switch requires another eligible failure. Brian never follows a backup's own policy. A tool follow-up starts on the primary again with the conversation history. Chat replies do not include a notice when a profile fallback is used.
+
+Eligible failures are recognized [subscription allocation exhaustion](https://www.alibabacloud.com/help/en/model-studio/error-code) (hour, week or month), HTTP 429 after provider retries, and HTTP 500, 502 or 503. Network failures, timeouts (including 504), empty responses, cancellation, access or configuration errors, invalid requests or models and context overflow do not trigger a switch. Brian does not replay partial text, reasoning or tool calls.
+
+This policy applies to interactive web and channel responses, subject to the primary's own restrictions. Personal Coding Plan remains private web chat only. It does not grant fallback permission to background jobs, workers, browser tools or the public API. Built-in Auto routing is separate from selecting a profile.

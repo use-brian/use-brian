@@ -13,6 +13,7 @@ import { CodingPlanCard } from "../qwen-coding-plan-card";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const { authFetch, viewer } = vi.hoisted(() => ({ authFetch: vi.fn(), viewer: { id: "member-a" } }));
 vi.mock("@/lib/auth-fetch", () => ({ authFetch }));
+vi.mock("@/components/ui/confirm-dialog", () => ({ confirmDialog: async () => true }));
 const listeners = new Set<() => void>();
 vi.mock("@/lib/user", () => ({ getUserInfo: () => viewer, subscribeUserInfo(listener: () => void) {
   listeners.add(listener);
@@ -54,6 +55,22 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); resetSurfaceCache(); });
 
 describe("personal Coding Plan connection", () => {
+  it("saves personal fallback consent without resending or caching the plan key", async () => {
+    const settings = { enabled: true, connected: true, candidates: [], hasDeploymentProvider: true };
+    const fallback = { fallbackProfileId: null, useDeployment: true };
+    authFetch.mockResolvedValueOnce(Response.json(settings))
+      .mockResolvedValueOnce(Response.json({ ...settings, fallback, apiKey: secret }));
+    await show();
+    await enter(secret);
+    const toggle = () => host.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    expect(toggle().getAttribute('aria-checked')).toBe('false');
+    await act(async () => toggle().click());
+    expect(authFetch).toHaveBeenLastCalledWith(expect.stringContaining('/one/me/qwen-coding-plan?viewerId=member-a'),
+      expect.objectContaining({ method: 'PATCH', body: JSON.stringify(fallback) }), 'member-a');
+    expect(cached()).toEqual({ ...settings, fallback });
+    expect(toggle().getAttribute('aria-checked')).toBe('true');
+  });
+
   it("verifies Beijing directly on Save and waits for the server before showing Connected", async () => {
     const plan = en.chrome.settingsModal.tokenPlan;
     const modelsKey = settingsModelsCacheKey("one");

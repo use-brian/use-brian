@@ -4,7 +4,12 @@ import { authFetch } from "@/lib/auth-fetch";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 
 // Only this projection can enter the surface cache, even if the response changes.
-const status = z.object({ enabled: z.boolean(), connected: z.boolean() });
+const status = z.object({ enabled: z.boolean(), connected: z.boolean(),
+  hasDeploymentProvider: z.boolean().optional(),
+  fallback: z.object({ fallbackProfileId: z.string().nullable(), useDeployment: z.boolean() }).optional(),
+  candidates: z.array(z.object({ id: z.string(), name: z.string() })).optional(),
+});
+type CodingPlanStatus = z.infer<typeof status>;
 
 // Only fixed categories cross into the UI. Never display an upstream body,
 // unknown code, or exception message: any of them may contain a bearer.
@@ -17,13 +22,14 @@ export class CodingPlanRequestError extends Error {
   constructor(readonly code: z.infer<typeof failureCode>) { super(code); }
 }
 
-export async function codingPlanRequest(workspaceId: string, viewerId: string, action: "status" | "disconnect" | { apiKey: string }, plan: PersonalPlanSelector = QWEN_CODING_PLAN.selector) {
+export async function codingPlanRequest(workspaceId: string, viewerId: string, action: "status" | "disconnect" | { apiKey: string } | { fallback: NonNullable<CodingPlanStatus["fallback"]> }, plan: PersonalPlanSelector = QWEN_CODING_PLAN.selector) {
   const base = publicRuntimeConfig().apiUrl ?? "http://localhost:4000";
   const path = plan === QWEN_CODING_PLAN.selector ? `me/${plan}` : plan;
   const response = await authFetch(`${base}/api/workspaces/${encodeURIComponent(workspaceId)}/${path}?viewerId=${encodeURIComponent(viewerId)}`, {
     cache: "no-store", redirect: "error",
     ...(typeof action === "string" ? { method: action === "status" ? "GET" : "DELETE" } : {
-      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ apiKey: action.apiKey }),
+      method: "fallback" in action ? "PATCH" : "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify("fallback" in action ? action.fallback : { apiKey: action.apiKey }),
     }),
   }, viewerId);
   if (!response.ok) {
