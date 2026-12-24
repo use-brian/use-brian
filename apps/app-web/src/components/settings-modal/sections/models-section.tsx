@@ -58,7 +58,7 @@ import {
   deleteCustomLlmProfile,
   getCustomLlmConfiguration,
   updateCustomLlmProfile,
-  setCustomLlmQuotaFallback,
+  setProfileFallback,
   type CustomLlmEndpoint,
   type CustomLlmProfile,
   type CustomLlmTier,
@@ -67,6 +67,7 @@ import {
 import { CustomLlmEndpointsBlock } from "./custom-llm-endpoints-block";
 import { WorkspaceLlmKeyBlock } from "./llm-key-block";
 import { CodexProviderCard } from "./codex-provider-card";
+import { ProfileFallbackControls } from "./profile-fallback";
 import { CodingPlanCard } from "./qwen-coding-plan-card";
 
 const DEFAULTABLE_CLASSES: WorkspaceModelDefault["modelClass"][] = ["standard-pro", "max", "research"];
@@ -284,25 +285,21 @@ export function ModelsSection() {
     }
   }, [workspaceId, editingCustomProfile, reload, t]);
 
-  const onQuotaFallback = async (profile: CustomLlmProfile, target: string) => {
-    if (!workspaceId || customSaving) return;
-    const next = target === "off" ? null : target;
-    if (next && !await confirmDialog({
-      title: t.quotaFallback,
-      description: t.quotaConsent,
-      confirmLabel: t.quotaEnable,
-    })) return;
-    setCustomSaving(true);
-    setError(null);
-    try {
-      await setCustomLlmQuotaFallback(workspaceId, profile.endpointId, profile.id, next);
-      await reload();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t.saveError);
-    } finally {
-      setCustomSaving(false);
-    }
-  };
+  function fallbackControls(selector: string, label: string, vision: boolean) {
+    const config = bundle.data?.custom;
+    const candidates = customProfiles.filter(({ profile: p }) => p.selector !== selector &&
+      p.supportsTools && p.verifiedAt && (!vision || p.supportsVision))
+      .map(({ endpoint, profile }) => ({ id: profile.id, name: customProfileLabel(endpoint, profile) }));
+    return <ProfileFallbackControls key={selector} label={label} candidates={candidates} disabled={customSaving}
+      policy={config?.fallbacks?.[selector]} hasDeploymentProvider={config?.hasDeploymentProvider}
+      save={async policy => { await setProfileFallback(workspaceId, selector, policy); await reload(); }} />;
+  }
+  const [tokenModel, setTokenModel] = useState("");
+  const tokenModels = menu?.managedRouteModels?.standard?.filter(m => m.alias.startsWith("aliyun-token-plan:")) ?? [];
+  const selectedToken = tokenModels.find(m => m.alias === tokenModel) ?? tokenModels[0];
+  const pinnedModels = Object.values(menu?.managedRouteModels ?? {}).flat().filter((m, index, all) =>
+    !m.alias.startsWith("aliyun-token-plan:") && modelRoutes.some(r => r.modelAlias === m.alias) &&
+    all.findIndex(other => other.alias === m.alias) === index);
 
   const onModelRouteChange = useCallback(async (tier: CustomLlmTier, value: string) => {
     if (!workspaceId) return;
@@ -653,6 +650,7 @@ export function ModelsSection() {
           <ModelsViewSkeleton cards={3} />
         ) : (
           <div className="space-y-4" role="tabpanel">
+            <p className="text-xs leading-relaxed text-muted-foreground">{t.fallbackHint}</p>
             {deploymentCapabilities().selfManagedProviders ? (
               <section className="rounded-xl border border-border/70 px-4 pb-4">
                 <CodexProviderCard />
@@ -661,17 +659,36 @@ export function ModelsSection() {
 
             {deploymentCapabilities().selfManagedProviders && <>
               <CodingPlanCard workspaceId={workspaceId} />
-              <CodingPlanCard workspaceId={workspaceId} plan="aliyun-token-plan" />
+              <CodingPlanCard workspaceId={workspaceId} plan="aliyun-token-plan" onChanged={reload}>
+                {selectedToken && <>
+                  <SearchableSelect aria-label={t.modelIdLabel} value={selectedToken.alias} onValueChange={setTokenModel}
+                    placeholder={t.modelIdLabel} className="min-h-11 md:min-h-8"
+                    items={tokenModels.map(m => ({ value: m.alias, label: m.displayName }))} />
+                  {fallbackControls(selectedToken.alias, selectedToken.displayName, false)}
+                </>}
+              </CodingPlanCard>
             </>}
 
             <section className="rounded-xl border border-border/70 p-4">
-              <WorkspaceLlmKeyBlock embedded showCustomEndpoints={false} />
+              <WorkspaceLlmKeyBlock embedded showCustomEndpoints={false}>
+                {bundle.data?.custom.geminiModels?.map(m => <details key={m.alias}>
+                  <summary className="cursor-pointer py-3 text-xs">{m.name} · {m.alias}</summary>
+                  {fallbackControls(`gemini:${m.alias}`, m.alias, m.vision)}
+                </details>)}
+              </WorkspaceLlmKeyBlock>
             </section>
 
             <section className="rounded-xl border border-border/70 p-4">
               <CustomLlmEndpointsBlock embedded onChanged={reload} />
             </section>
 
+            {pinnedModels.length > 0 && <section className="rounded-xl border border-border/70 p-4">
+              <div className="text-[13px] font-medium">{t.exactBadge} · {t.fallbackModel}</div>
+              {pinnedModels.map(m => <details key={m.alias}>
+                <summary className="cursor-pointer py-3 text-xs">{m.displayName} · {m.alias}</summary>
+                {fallbackControls(`managed:${m.alias}`, m.alias, m.capabilities.vision)}
+              </details>)}
+            </section>}
             <section className="space-y-3 rounded-xl border border-border/70 p-4">
               <div className="flex items-start justify-between gap-3">
                 <div>
@@ -694,9 +711,6 @@ export function ModelsSection() {
 
               <ul className="divide-y divide-border/70">
                 {customProfiles.map(({ endpoint, profile }) => {
-                  const backups = customProfiles.filter(({ profile: candidate }) =>
-                    candidate.endpointId !== endpoint.id && candidate.modelId === profile.modelId &&
-                    candidate.supportsTools && candidate.verifiedAt && (!profile.supportsVision || candidate.supportsVision));
                   const assigned = customTierDefaults
                     .filter((setting) => setting.profileId === profile.id)
                     .map((setting) => setting.tier === "standard"
@@ -725,22 +739,7 @@ export function ModelsSection() {
                           <Trash2 className="size-3.5" aria-hidden />
                         </Button>
                       </div>
-                      <div className="space-y-1">
-                        <div className="text-xs font-medium">{t.quotaFallback}</div>
-                        <SearchableSelect
-                          aria-label={`${t.quotaFallback}: ${customProfileLabel(endpoint, profile)}`}
-                          disabled={customSaving || (!backups.length && !profile.quotaFallbackProfileId)}
-                          value={profile.quotaFallbackProfileId ?? "off"}
-                          placeholder={t.quotaUnavailable}
-                          items={[
-                            { value: "off", label: t.quotaOff },
-                            ...backups.map((b) => ({ value: b.profile.id, label: customProfileLabel(b.endpoint, b.profile) })),
-                          ]}
-                          onValueChange={(next) => void onQuotaFallback(profile, next)}
-                          className="min-h-11 w-full md:min-h-8"
-                        />
-                        <p className="text-[11.5px] text-muted-foreground">{backups.length ? t.quotaHint : t.quotaUnavailable}</p>
-                      </div>
+                      {fallbackControls(profile.selector, customProfileLabel(endpoint, profile), profile.supportsVision)}
                       {editingCustomProfile?.profileId === profile.id ? (
                         <div className="space-y-3 border-t border-border/60 pt-3">
                           <div>

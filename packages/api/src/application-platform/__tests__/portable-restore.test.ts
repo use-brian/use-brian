@@ -420,13 +420,25 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
    scope:{functions:['read_admitted_external_source_dependencies_before_fields'],tables:[],types:[],triggers:[]},
   })])
  })
+ it('keeps model fallback consent installation-local after the external dependency release', {timeout:pairedProfileTimeout}, async()=>{
+  const releases=await import(new URL('installation-release.mjs',directory).href)
+  const head='8412_model_profile_fallback.sql'
+  const [previous,current]=await Promise.all([releases.currentReleaseSource('8411_batched_external_source_dependencies.sql'),releases.currentReleaseSource(head)])
+  expect(current.portableSuccessor.migrations).toEqual([...previous.portableSuccessor.migrations,head])
+  const profileCatalog = (source: typeof current) => source.additionalCatalogs.find((entry: { scope: { tables: string[] } }) =>
+    entry.scope.tables.includes('workspace_custom_llm_profiles'))
+  expect(profileCatalog(previous).sha256).toBe('c6d8676500a927ae257c7e6afc7d529cbc15035484dec0cd96e95b8b6499f31f')
+  expect(profileCatalog(current).sha256).toBe('ec35598d812cd8038dadff94283a840ce952ba83867b7559c39b2971d595ebf7')
+  expect(current.additionalCatalogs.at(-1).scope.tables).toEqual(['model_profile_fallbacks','workspace_custom_llm_endpoints'])
+  expect((await restore.loadPortableRoster()).tables.model_profile_fallbacks).toEqual({class:'derived',rule:'D-model-fallback'})
+ })
  it('classifies every inventoried table exactly once with a reviewed rule',async()=>{
   const roster=await restore.loadPortableRoster()
   const entries=Object.entries(roster.tables) as [string,{class:string;rule:string;slots?:string[];forceRls?:unknown;generated?:string[];identity?:string[]}][]
-  expect(entries).toHaveLength(627)
+  expect(entries).toHaveLength(628)
   expect(roster.tables.workspace_aliyun_token_plan).toEqual({class:'derived',rule:'D-workspace-aliyun-plan'})
   expect(roster.tables.recorded_workflow_proposals).toEqual({class:'derived',rule:'D-recorded-workflow-proposal'})
-  expect(roster.counts).toMatchObject({tables:627,derived:28,rederived:1,rebound:2,durable:596,regprocedureSlots:4,forceRls:11,generatedTables:5,identityTables:4,sequences:6})
+  expect(roster.counts).toMatchObject({tables:628,derived:29,rederived:1,rebound:2,durable:596,regprocedureSlots:4,forceRls:11,generatedTables:5,identityTables:4,sequences:6})
   expect(roster.tables.workspace_home_department_policies).toEqual({class:'durable',rule:'F1-durable-fact'})
   expect(roster.triggers['workspace_members.workspace_member_home_command_guard']).toMatchObject({class:'suspended:origin-validator'})
   expect(roster.tables.workspace_mcp_dispatch).toEqual({class:'durable',rule:'F1-durable-fact'})
@@ -435,7 +447,7 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   expect(entries.filter(([,entry])=>entry.class==='derived').map(([name])=>name).sort()).toEqual(
    ['_migrations','conversation_envelope_backfill_checkpoint','conversation_settings_transitions','crm_erasure_journal_targets',
     'crm_import_csv_index_chunks','crm_import_csv_indexes','native_memory_query_write_intents','native_retained_contract_helpers','native_turn_contract_helpers','native_turn_contract_witness','private_session_display_contract',
-    'personal_qwen_coding_plan','workspace_aliyun_token_plan','recorded_workflow_proposals','verified_email_oauth_grants','msgraph_archive_subscriptions','telegram_group_input_continuity',...crmSummaryProjections,crmSummaryCredentials].sort())
+    'model_profile_fallbacks','personal_qwen_coding_plan','workspace_aliyun_token_plan','recorded_workflow_proposals','verified_email_oauth_grants','msgraph_archive_subscriptions','telegram_group_input_continuity',...crmSummaryProjections,crmSummaryCredentials].sort())
   for(const name of crmSummaryProjections)expect(roster.tables[name]).toEqual({class:'derived',rule:'D10-crm-summary-projection'})
   for(const name of crmSummaryDurableFacts)expect(roster.tables[name]).toEqual({class:'durable',rule:'F1-durable-fact'})
   expect(roster.tables[crmSummaryCredentials]).toEqual({class:'derived',rule:'D11-crm-summary-credential'})
@@ -462,7 +474,7 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
    'crm_import_csv_index_chunks','crm_import_csv_indexes',...crmSummaryProjections,...crmSummaryDurableFacts,...crmSummaryEpochs,crmSummaryCredentials,
    'project_harness_products','project_harness_components','project_harness_revisions','project_harness_approvals',
    'project_harness_runs','project_harness_evidence','project_harness_execution_audit','telegram_recording_authority_epochs','telegram_group_input_continuity','recorded_workflow_proposals',
-   'msgraph_archive_accounts','msgraph_archive_chats','msgraph_archive_deletions','msgraph_archive_subscriptions','verified_email_oauth_grants','workspace_home_department_policies','personal_qwen_coding_plan','workspace_aliyun_token_plan'].sort())
+   'msgraph_archive_accounts','msgraph_archive_chats','msgraph_archive_deletions','msgraph_archive_subscriptions','verified_email_oauth_grants','workspace_home_department_policies','personal_qwen_coding_plan','workspace_aliyun_token_plan','model_profile_fallbacks'].sort())
   const forcedAtCohortOnly=['page_link_aliases','realtime_thread_targets','task_candidates','task_rules','task_tombstones','workspace_brand_versions','workspace_brands','workspace_link_aliases']
   const changed=['auth_sessions',...forcedAtCohortOnly,...Object.keys(portableOwnerPolicies),'episode_extraction_items',...portableLegacyConversionTables].sort()
   expect(Object.keys(cohort.tables).filter(name=>JSON.stringify(cohort.tables[name])!==JSON.stringify(head.tables[name])).sort()).toEqual(changed)

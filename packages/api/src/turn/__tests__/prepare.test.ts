@@ -118,7 +118,7 @@ async function fixture(options: { projectIds?: string[]; assertCurrent?: () => P
   const { provider, captured } = options.provider ? { provider: options.provider, captured: [] as Captured[] } : capturingProvider()
   const runtime = options.custom ? { provider, selector: 'custom:fixture', profileId: 'fixture-profile', modelTier: 'pro', inputTokenLimit: 16_000, maxTokens: 2_048,
     routeKind: 'custom', supportsVision: true, providerKeySource: 'user',
-    fallback: { enabled: false, used: false, reason: null, status: null, detail: null, endpointName: 'fixture' } } as unknown as ResolvedWorkspaceCustomLlm : null
+    fallback: {} } as unknown as ResolvedWorkspaceCustomLlm : null
   const services = { provider, configuredProviders: undefined, resolveWorkspaceCustomLlm: options.resolver ?? (runtime ? async () => runtime : null),
     resolveLegacyByoKey: null, buildLegacyByoProvider: null }
   let main

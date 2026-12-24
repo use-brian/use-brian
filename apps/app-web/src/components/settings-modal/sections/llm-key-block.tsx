@@ -45,10 +45,12 @@ async function fetchLlmKeyState(workspaceId: string): Promise<LlmKeyState> {
 
 export function WorkspaceLlmKeyBlock({
   onCustomLlmChanged,
+  children,
   showCustomEndpoints = true,
   embedded = false,
 }: {
   onCustomLlmChanged?: () => void | Promise<void>;
+  children?: React.ReactNode;
   showCustomEndpoints?: boolean;
   embedded?: boolean;
 } = {}) {
@@ -196,6 +198,7 @@ export function WorkspaceLlmKeyBlock({
             </div>
           </div>
 
+          {status?.isSet && children}
           {error && <div className="text-xs text-red-400">{error}</div>}
 
           <p className="text-[12px] text-muted-foreground pt-1 leading-relaxed">

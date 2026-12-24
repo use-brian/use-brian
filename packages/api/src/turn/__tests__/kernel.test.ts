@@ -1209,7 +1209,7 @@ describe('[COMP:api/turn-kernel] production web billing registration receiving',
     const options = { usageStore: { recordUsage: record }, analytics: { logEvent: vi.fn() }, chargeMeteredSurcharge: charge }
     const user = { id: 'original-actor' }, assistant = { id: 'original-assistant', workspaceId: 'original-workspace' }
     const meteredTurn = { alias: 'fixture-tier', profileId: 'original-profile', toolRounds: 3 }
-    const complete = register({ options, user, assistant, meteredTurn, usedByoKey: usesUserKey || ending === 'custom_platform', customLlmRuntime: ending === 'custom_byo' ? { providerKeySource: 'user' } : ending === 'custom_platform' ? { providerKeySource: 'platform' } : null,
+    const complete = register({ options, user, assistant, meteredTurn, preparedModel: { providerKeySource: usesUserKey ? 'user' : 'platform' },
       ownedTurn: owner, storedUserMsg: { id: 'original-message' }, session: { id: 's-1' },
       turnBilling: { payerUserId: 'original-payer', actorUserId: user.id }, logicalTier: 'pro', userPlan: 'pro',
       turnUsageIdentity, sanitize: (value: string) => value })

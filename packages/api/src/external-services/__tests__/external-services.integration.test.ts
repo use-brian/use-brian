@@ -223,6 +223,37 @@ describe('[COMP:api/external-services] native registered service OAuth and curre
   expect(stale.status).toBe(409)
   await pool.query('UPDATE department_edges SET expires_at=NULL WHERE department_id=$1 AND user_id=$2',[department,member])
  })
+ it('recovers a lost service rotation only for the same live attempt and remaining lifetime',async()=>{
+  const service=await register(),c=await connect(service)
+  const body={grant_type:'refresh_token',client_id:service.clientId,refresh_token:c.refresh,refresh_attempt:randomBytes(32).toString('base64url')}
+  const send=(overrides={})=>request(app).post(c.base+'/token').type('form').send({...body,...overrides})
+  expect((await send({refresh_attempt:'bad'})).status).toBe(400)
+  const [first,second]=await Promise.all([send(),send()])
+  expect([first.status,second.status]).toEqual([200,200])
+  expect(second.body.access_token).toBe(first.body.access_token)
+  expect(second.body.refresh_token).toBe(first.body.refresh_token)
+  expect((await send({refresh_attempt:undefined})).status).toBe(400)
+  expect((await send({refresh_attempt:randomBytes(32).toString('base64url')})).status).toBe(400)
+  expect((await send({refresh_token:c.refresh+'x'})).status).toBe(400)
+  await pool.query("UPDATE oauth_authorizations SET access_token_expires_at=now()+interval '9 minutes' WHERE client_id=$1",[service.clientId])
+  const retry=await send()
+  expect(retry.status).toBe(200)
+  expect(retry.body.expires_in).toBeLessThanOrEqual(540)
+  expect(retry.body.refresh_token).toBe(first.body.refresh_token)
+  const next={refresh_token:first.body.refresh_token,refresh_attempt:randomBytes(32).toString('base64url')}
+  const rotated=await send(next)
+  expect(rotated.status).toBe(200)
+  expect((await send()).status).toBe(400)
+  await request(app).post(c.base+'/revoke').type('form').send({token:rotated.body.refresh_token}).expect(200)
+  expect((await send(next)).status).toBe(400)
+ })
+ it('does not extend the service recovery window on use',async()=>{
+  const service=await register(),c=await connect(service)
+  const send=()=>request(app).post(c.base+'/token').type('form').send({grant_type:'refresh_token',client_id:service.clientId,refresh_token:c.refresh,refresh_attempt:'a'.repeat(43)})
+  expect((await send()).status).toBe(200)
+  await pool.query("UPDATE oauth_authorizations SET access_token_expires_at=now()+interval '7 minutes',last_used_at=now() WHERE client_id=$1",[service.clientId])
+  expect((await send()).status).toBe(400)
+ })
  it('rotates refresh tokens and rejects old access, replay and revoked authorization',async()=>{
   const service=await register(),c=await connect(service),refresh={grant_type:'refresh_token',client_id:service.clientId,refresh_token:c.refresh}
   const rotated=await request(app).post(`${c.base}/token`).type('form').send(refresh);expect(rotated.status).toBe(200)
