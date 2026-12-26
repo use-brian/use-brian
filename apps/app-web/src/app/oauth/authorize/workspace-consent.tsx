@@ -4,7 +4,7 @@ import { ConsentAccountSwitch } from "./consent-account-switch";
 /** Brian and Assistant workspace consent. [COMP:app-web/workspace-consent] */
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { AppWindow, ArrowRight, Building2, Clock3, Database, KeyRound, Link2, LoaderCircle } from 'lucide-react';
+import { AppWindow, ArrowRight, Building2, Check, Clock3, Database, KeyRound, Link2, LoaderCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -15,6 +15,7 @@ type Decision = 'allow' | 'deny';
 type State =
   | { kind: 'loading' | 'error' }
   | { kind: 'ready'; review: WorkspaceConsentReview }
+  | { kind: 'approved'; review: WorkspaceConsentReview }
   | { kind: 'submitting'; review: WorkspaceConsentReview; decision: Decision };
 export function WorkspaceConsent() {
   const dictionary = useT(), t = dictionary.applicationConsent, copy = dictionary.workspaceConsent;
@@ -57,11 +58,37 @@ export function WorkspaceConsent() {
     const version = generation.current, review = state.review; setState({ kind: 'submitting', review, decision });
     try {
       const redirect = await decideWorkspaceConsent(req, assistantId, review, { ...(selectedWorkspace && { workspaceId }), decision, grantedScope: scope, workspaceAccess: workspaceAccess && !memoryOnly });
-      if (version === generation.current) window.location.assign(redirect);
+      if (version !== generation.current) return;
+      if (decision === 'allow') setState({ kind: 'approved', review });
+      window.location.assign(redirect);
     } catch { if (version === generation.current) setState({ kind: 'error' }); }
   }
   const review = 'review' in state ? state.review : undefined;
   const submitting = state.kind === 'submitting';
+  const client = review?.clientName?.trim();
+  const forClient = (template: string, fallback: string) => client ? template.replace('{app}', () => client) : fallback;
+  const approved = state.kind === 'approved';
+  if (approved || (state.kind === 'submitting' && state.decision === 'allow')) {
+    return (
+      <main className="flex min-h-dvh items-center justify-center bg-muted/40 px-4 py-6">
+        <section role="status" aria-atomic="true" className="w-full min-w-0 max-w-md rounded-3xl border border-border bg-card px-5 py-10 text-center text-card-foreground shadow-sm">
+          <div aria-hidden="true" className="relative mx-auto mb-6 grid size-18 place-items-center rounded-[1.25rem] bg-[#080d15] shadow-sm">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/icon-192.png" alt="" width="52" height="52" />
+            <span className="absolute -right-1.5 -bottom-1 grid size-7 place-items-center rounded-full bg-card">
+              {approved
+                ? <Check className="size-6 rounded-full bg-emerald-700 p-1 text-white" strokeWidth={3} />
+                : <LoaderCircle className="size-5 motion-safe:animate-spin" />}
+            </span>
+          </div>
+          <h1 className="text-balance text-2xl font-semibold tracking-tight">{approved ? copy.approved : copy.approving}</h1>
+          <p className="mt-2 text-balance leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+            {approved ? forClient(copy.sendingTo, copy.sendingToApp) : copy.keepOpen}
+          </p>
+        </section>
+      </main>
+    );
+  }
   const profile = review?.accountId ? getUserInfo() : null;
   const accountLabel = review?.accountId && (profile?.id === review.accountId && (profile.email || profile.name)
     || t.accountId.replace('{id}', review.accountId));
@@ -87,7 +114,7 @@ export function WorkspaceConsent() {
             </>}
           </div>
           <h1 id="consent-title" className="text-balance text-2xl leading-tight font-semibold tracking-tight [overflow-wrap:anywhere]">
-            {review ? copy.requestTitle.replace('{app}', () => review.clientName?.trim() || t.unnamed) : copy.title}
+            {review ? copy.requestTitle.replace('{app}', () => client || t.unnamed) : copy.title}
           </h1>
           {review && <p className="mt-2 text-pretty text-sm leading-relaxed text-muted-foreground">
             {review.assistantId ? copy.assistantExplanation : copy.explanation}
@@ -158,11 +185,14 @@ export function WorkspaceConsent() {
           </div>
 
           <footer className="grid grid-cols-2 gap-3 border-t border-border px-5 py-4 sm:px-8">
+            {review.workspaces.length > 0 && <p id="consent-next" className="col-span-2 text-balance text-center text-sm text-muted-foreground [overflow-wrap:anywhere]">
+              {forClient(copy.continueIn, copy.continueInApp)}
+            </p>}
             <Button variant="outline" size="lg" disabled={submitting} onClick={() => void decide('deny')}>
               {state.kind === 'submitting' && state.decision === 'deny' ? t.submitting : t.deny}
             </Button>
-            <Button size="lg" disabled={submitting || !selectedWorkspace} onClick={() => void decide('allow')}>
-              {state.kind === 'submitting' && state.decision === 'allow' ? t.submitting : t.allow}
+            <Button size="lg" aria-describedby={review.workspaces.length ? 'consent-next' : undefined} disabled={submitting || !selectedWorkspace} onClick={() => void decide('allow')}>
+              {t.allow}
               <ArrowRight aria-hidden="true" className="size-4" />
             </Button>
           </footer>

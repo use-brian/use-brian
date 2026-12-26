@@ -88,12 +88,52 @@ describe("[COMP:app-web/workspace-consent] workspace OAuth review", () => {
     expect(decideWorkspaceConsent).toHaveBeenCalledExactlyOnceWith("signed-request", undefined, current, {
       decision: "allow", workspaceId: second.id, grantedScope: "read", workspaceAccess: false,
     });
-    expect(allow.textContent).toContain(t.submitting);
-    expect(button(t.deny).disabled).toBe(true);
+    expect(host.querySelector('[role=status] h1')?.textContent).toBe(en.workspaceConsent.approving);
+    expect(host.textContent).toContain(en.workspaceConsent.keepOpen);
+    expect(host.textContent).not.toContain(en.workspaceConsent.approved);
+    expect(host.querySelector("button")).toBeNull();
+  });
+
+  it("shows the reviewed client and confirms only approval while handing back to the callback", async () => {
+    const clientName = "Field $& Notes";
+    const nextStep = en.workspaceConsent.continueIn.replace("{app}", () => clientName);
+    await mount({ ...review, clientName });
+    const allow = button(t.allow);
+    expect(document.getElementById(allow.getAttribute("aria-describedby")!)?.textContent).toBe(nextStep);
+    vi.mocked(decideWorkspaceConsent).mockResolvedValueOnce("#fictional-callback");
+    await act(async () => allow.click());
+    expect(window.location.hash).toBe("#fictional-callback");
+    window.history.replaceState(null, "", window.location.pathname);
+    const status = host.querySelector('[role=status]');
+    expect(status?.querySelector("h1")?.textContent).toBe(en.workspaceConsent.approved);
+    expect(status?.textContent).toContain(en.workspaceConsent.sendingTo.replace("{app}", () => clientName));
+    expect(status?.textContent).not.toContain("fictional-callback");
+  });
+
+  it("uses a generic destination without a client name and never confirms a failed approval", async () => {
+    await mount({ ...review, clientName: " " });
+    expect(host.textContent).toContain(en.workspaceConsent.continueInApp);
+    vi.mocked(decideWorkspaceConsent).mockRejectedValueOnce(Error("access_unavailable"));
+    await act(async () => button(t.allow).click());
+    expect(host.querySelector('[role=alert]')?.textContent).toBe(t.unavailable);
+    expect(host.textContent).not.toContain(en.workspaceConsent.approved);
+  });
+
+  it("ignores a late approval when the review is hidden", async () => {
+    await mount(review);
+    let finish!: (redirect: string) => void;
+    vi.mocked(decideWorkspaceConsent).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await act(async () => button(t.allow).click());
+    vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    await act(async () => finish("#stale-approval"));
+    expect(window.location.hash).not.toBe("#stale-approval");
+    expect(host.textContent).not.toContain(en.workspaceConsent.approved);
   });
 
   it("allows declining before choosing a workspace", async () => {
     await mount({ ...review, workspaces: [] });
+    expect(host.querySelector("#consent-next")).toBeNull();
     expect(button(t.allow).disabled).toBe(true);
     await act(async () => button(t.deny).click());
     expect(decideWorkspaceConsent).toHaveBeenCalledWith("signed-request", undefined, expect.anything(),
