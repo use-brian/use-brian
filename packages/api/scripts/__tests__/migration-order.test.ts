@@ -37,6 +37,7 @@ describe('[COMP:api/migration-order] Migration file ordering', () => {
       '8409_personal_qwen_coding_plan.sql',
       '8410_workspace_aliyun_token_plan.sql',
       '8411_batched_external_source_dependencies.sql',
+      '8412_model_profile_fallback.sql',
     ]
     expect(orderMigrationFiles([{ dir: '/open', files: [...files].reverse() }]).map(row => row.file)).toEqual(files)
   })

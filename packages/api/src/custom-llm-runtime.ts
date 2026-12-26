@@ -15,6 +15,8 @@ import {
 import { wrapProvider } from '@use-brian/agent-runtime/providers/wrappers.js'
 import { canRouteManagedModel, registryRow, type ChatTierKey } from '@use-brian/shared/model-registry'
 import { isSubscriptionKey } from './qwen-plan-credentials.js'
+import type { FallbackOwner, profileFallbackStore } from './db/model-profile-fallbacks.js'
+import { compatibleBackup, withProfileLimits, type deploymentFallback } from './model-profile-fallback.js'
 import { deploymentCapabilities } from './edition.js'
 import { TOKEN_PLAN_PREFIX, tokenPlanModel } from './aliyun-token-plan.js'
 import type {
@@ -338,39 +340,20 @@ export async function probeCustomLlmVision(
   }
 }
 
-/**
- * Per-resolution record of whether this turn was actually served by the
- * selected endpoint, a separate BYO quota backup, or the platform fallback.
- *
- * The wrapper lives in `packages/agent-runtime` and has no user, assistant, or
- * workspace identity, so it cannot log analytics or speak to a user. It
- * writes here instead, and the turn's owner (channel pipeline, chat route)
- * reads it AFTER the loop to do three things the spec requires of a
- * non-silent fallback: tell the user, log the event, and bill platform
- * usage only if a built-in model served a call.
- *
- * Mutable on purpose: one object per resolved turn, tracking both routes.
- */
-export type CustomLlmFallbackState = {
-  /** The connection's platform outage fallback opt-in (migration 491). */
-  enabled: boolean
-  /** True once any call used the platform outage fallback (affects billing). */
-  used: boolean
-  /** Separate BYO route: never promotes the turn to platform billing. */
-  quotaProfileId?: string
-  reason: EndpointFallbackEvent['reason'] | null
-  status: number | null
-  /** Operator-facing. Never rendered to a user. */
-  detail: string | null
-  /** Connection name, for the user-facing note and the analytics event. */
-  endpointName: string
+/** Billing follows the current call. Analytics remember each
+ * destination that served output during this turn. */
+export type ProfileFallbackState = {
+  serving?: 'primary' | EndpointFallbackEvent['destination']
+  customProfileId?: string
+  deployment?: Pick<EndpointFallbackEvent, 'reason' | 'status' | 'model'>
 }
 
 export type ResolvedWorkspaceCustomLlm = {
   provider: LLMProvider
+  /** The original route, before interactive fallback consent was applied. */
+  primary?: Pick<ResolvedWorkspaceCustomLlm, 'provider' | 'providerKeySource'>
   selector: string
-  /** Live for the duration of this turn - see `CustomLlmFallbackState`. */
-  fallback: CustomLlmFallbackState
+  fallback: ProfileFallbackState
   profileId: string | null
   modelTier: import('./db/workspace-custom-llm-endpoints.js').CustomLlmTier
   inputTokenLimit: number
@@ -441,6 +424,14 @@ export function decideImageTurnRoute(params: {
   return 'fall_back_to_builtin'
 }
 
+/** Workers inherit only the primary provider and its credential attribution. */
+export function primaryWorkerRuntime(runtime: ResolvedWorkspaceCustomLlm | null) {
+  if (!runtime) return undefined
+  const { provider, providerKeySource } = runtime.primary ?? runtime
+  return { provider, providerKeySource, model: runtime.selector, modelTier: runtime.modelTier,
+    inputTokenLimit: runtime.inputTokenLimit, maxTokens: runtime.maxTokens }
+}
+
 export type WorkspaceCustomLlmResolver = (params: {
   workspaceId: string
   requestedModel?: string
@@ -448,33 +439,14 @@ export type WorkspaceCustomLlmResolver = (params: {
   allowDefault?: boolean
   allowAnyDefault?: boolean
   allowManagedRoutes?: boolean
-  /**
-   * Opt this lane in to the connection's endpoint-failure fallback. Default
-   * FALSE, and fail-closed on purpose.
-   *
-   * The fallback is only permissible while BOTH of its promises hold: the
-   * reader is told it happened, and the turn bills as platform usage. Billing
-   * is safe everywhere (`providerKeySource` is derived), but the ANNOUNCEMENT
-   * is not: a background classifier, a consolidation pass, or an auto-title
-   * has no reader to tell, and the many background lanes snapshot their
-   * attribution inside a port before the turn runs. So a lane must claim the
-   * fallback rather than inherit it, and only a lane that can actually
-   * announce may. Today that is the web chat route (an SSE `notice`) and the
-   * channel pipeline (a sentence on the first message the user sees).
-   *
-   * Spec: docs/architecture/platform/byo-llm-key.md -> "Endpoint failure
-   * fallback".
-   */
+  /** Only interactive web and channel replies may use profile fallback.
+   * Other lanes must leave this off. See docs/qwen-quota-fallback.md. */
   allowFailureFallback?: boolean
 }) => Promise<ResolvedWorkspaceCustomLlm | null>
 
 export type BackgroundRuntimeResolver = (
   workspaceId: string | null | undefined,
 ) => Promise<ResolvedWorkspaceCustomLlm | null>
-
-function inertFallbackState(): CustomLlmFallbackState {
-  return { enabled: false, used: false, reason: null, status: null, detail: null, endpointName: '' }
-}
 
 /** Bind an exact alias already recorded by a workspace route or a durable
  * checkpoint. Request-supplied model strings do not enter this boundary. */
@@ -495,7 +467,7 @@ export function bindRecordedManagedRoute(
   return {
     provider: bindExactModelProvider(provider, selector),
     selector,
-    fallback: inertFallbackState(),
+    fallback: {},
     profileId: null,
     modelTier,
     inputTokenLimit: row.contextWindow,
@@ -506,9 +478,9 @@ export function bindRecordedManagedRoute(
   }
 }
 
-export function createWorkspaceCustomLlmResolver(
-  store: WorkspaceCustomLlmEndpointStore,
-  options?: {
+type RuntimeOptions = {
+    readFallback?: typeof profileFallbackStore.read
+    resolveDeployment?: ReturnType<typeof deploymentFallback>
     networkPolicy?: CustomLlmNetworkPolicy
     fetchFn?: typeof fetch
     managedProvider?: LLMProvider
@@ -526,9 +498,45 @@ export function createWorkspaceCustomLlmResolver(
       distill?: DocumentDistillPort
       cache?: DistillateCachePort
     }
-  },
+}
+
+/** Personal and legacy keys are already bound by their own authority gates.
+ * This helper reads only the selected owner's policy, never another route. */
+export function createProfileFallbackResolver(store: WorkspaceCustomLlmEndpointStore, options: RuntimeOptions) {
+  return async (owner: FallbackOwner, primary: LLMProvider, tier: ChatTierKey, vision: boolean) => {
+    const fallback: ProfileFallbackState = {}
+    const policy = await options.readFallback?.(owner)
+    const id = policy?.fallbackProfileId
+    let customFallback: LLMProvider | undefined
+    if (id) {
+      try {
+        const target = await store.getRuntimeSystem({ workspaceId: owner.workspaceId, profileId: id })
+        if (compatibleBackup(target, owner.workspaceId, id, vision, customLlmEndpointIdFromAlias(owner.selector))) {
+          customFallback = buildProfileProvider(target, options)
+        }
+      } catch {
+        // Unreadable backup keys do not disable a healthy primary.
+        console.warn('[model-fallback] backup unavailable', id)
+      }
+    }
+    const exclude = owner.selector.startsWith('managed:') ? owner.selector.slice(8) : undefined
+    const deployment = policy?.useDeployment ? options.resolveDeployment?.(tier, vision, exclude) : undefined
+    const provider = deployment || customFallback ? wrapEndpointFallback(primary, deployment, {
+      customFallback,
+      onServing(side) { fallback.serving = side },
+      onFallback({ destination, reason, status, model }) {
+        if (destination === 'deployment') fallback.deployment = { reason, status, model }
+        else if (id) fallback.customProfileId = id
+      },
+    }) : primary
+    return { provider, fallback }
+  }
+}
+
+export function createWorkspaceCustomLlmResolver(
+  store: WorkspaceCustomLlmEndpointStore, options: RuntimeOptions = {},
 ): WorkspaceCustomLlmResolver {
-  const networkPolicy = options?.networkPolicy ?? 'private-network'
+  const resolveFallback = createProfileFallbackResolver(store, options)
   return async ({
     workspaceId,
     requestedModel,
@@ -572,142 +580,50 @@ export function createWorkspaceCustomLlmResolver(
       }
     }
 
+    async function withPolicy(runtime: ResolvedWorkspaceCustomLlm, selector: string): Promise<ResolvedWorkspaceCustomLlm> {
+      if (!allowFailureFallback || !options.readFallback) return runtime
+      const { provider, fallback } = await resolveFallback({ workspaceId, selector }, runtime.provider,
+        modelTier, runtime.supportsVision)
+      if (provider === runtime.provider) return runtime
+      return { ...runtime, primary: { provider: runtime.provider, providerKeySource: runtime.providerKeySource }, provider, fallback,
+        get providerKeySource() {
+          if (fallback.serving === 'custom') return 'user'
+          return fallback.serving === 'deployment' ? 'platform' : runtime.providerKeySource
+        } }
+    }
     if (managedModel) {
-      // Only a persisted exact workspace route can select this credential.
-      // No global registry alias, deployment fallback or browser-use key.
       const row = tokenPlanModel(managedModel)
       if (row) {
         if (!options?.resolveTokenPlan) throw new Error('Workspace Aliyun Token Plan is unavailable')
-        return {
+        return withPolicy({
           provider: await options.resolveTokenPlan(workspaceId, row.alias), selector: row.alias,
           modelTier, routeKind: 'managed', providerKeySource: 'user', profileId: null,
-          fallback: inertFallbackState(), supportsVision: row.capabilities.vision,
+          fallback: {}, supportsVision: row.capabilities.vision,
           inputTokenLimit: row.contextWindow, maxTokens: row.maxOutput,
-        }
+        }, row.alias)
       }
-      return bindRecordedManagedRoute(managedModel, routeTier, modelTier, options?.managedProvider)
+      return withPolicy(bindRecordedManagedRoute(managedModel, routeTier, modelTier, options.managedProvider), `managed:${managedModel}`)
     }
 
     if (!profile) return null
-    const selectedProfile = profile
-    const selector = customLlmAlias(selectedProfile.id)
-    const fetchFn = options?.fetchFn ?? (networkPolicy === 'public-only' ? createPublicCustomLlmFetch() : fetch)
-    // Document adaptation is applied here, not inside `providerFor`: the
-    // connection probes call `providerFor` too and must hit the endpoint raw.
-    // An OpenAI-compatible endpoint never reads a PDF natively, so PDFs are
-    // always distilled. Images are deliberately NOT adapted here (`vision:
-    // true` means "pass through"): a new image turn on a sightless endpoint is
-    // already moved to a built-in model by `decideImageTurnRoute`, and a
-    // replayed one is degraded to a note by the adapter (`supportsVision`
-    // above), so distilling it would bill platform vision on every BYO turn.
-    function buildProfileProvider(p: WorkspaceCustomLlmProfileRuntime): LLMProvider {
-      const provider = wrapDocumentAdaptation(wrapProvider(providerFor({
-        profileId: p.id, baseUrl: p.baseUrl, apiKey: p.apiKey, modelId: p.modelId,
-      }, fetchFn, p.supportsVision)), {
-        nativePdf: false,
-        vision: true,
-        ...(options?.documentAdaptation?.distill ? { distill: options.documentAdaptation.distill } : {}),
-        ...(options?.documentAdaptation?.cache ? { cache: options.documentAdaptation.cache } : {}),
-      })
-      return {
-        ...provider,
-        stream: request => provider.stream({
-          ...request,
-          maxTokens: Math.min(request.maxTokens ?? p.maxOutputTokens, p.maxOutputTokens),
-          inputTokenLimit: Math.min(request.inputTokenLimit ?? p.contextWindow, p.contextWindow),
-        }),
-        createSession: session => provider.createSession({
-          ...session,
-          maxTokens: Math.min(session.maxTokens ?? p.maxOutputTokens, p.maxOutputTokens),
-          inputTokenLimit: Math.min(session.inputTokenLimit ?? p.contextWindow, p.contextWindow),
-        }),
-      }
-    }
-    const limitedProvider = buildProfileProvider(selectedProfile)
-    // Recheck compatibility after profile edits. Never follow a target's own
-    // routing policy or hand its credentials to a background/browser tool.
-    let target: WorkspaceCustomLlmProfileRuntime | null = null
-    if (allowFailureFallback && selectedProfile.quotaFallbackProfileId) {
-      try {
-        target = await store.getRuntimeSystem({ workspaceId, profileId: selectedProfile.quotaFallbackProfileId })
-      } catch {
-        // An unreadable backup key must not disable a healthy subscription.
-        console.warn('[custom-llm] quota backup unavailable for profile', selectedProfile.id)
-      }
-    }
-    const quotaFallback = target && target.workspaceId === workspaceId &&
-      target.id === selectedProfile.quotaFallbackProfileId && target.endpointId !== selectedProfile.endpointId &&
-      target.supportsTools && target.verifiedAt &&
-      !!target.apiKey?.trim() && !!selectedProfile.apiKey?.trim() && target.apiKey.trim() !== selectedProfile.apiKey.trim() &&
-      target.modelId === selectedProfile.modelId && (!selectedProfile.supportsVision || target.supportsVision)
-      ? buildProfileProvider(target) : undefined
-    const fallbackState: CustomLlmFallbackState = {
-      enabled: allowFailureFallback
-        && selectedProfile.fallbackToDefaultOnFailure
-        && !!options?.managedProvider,
-      used: false,
-      reason: null,
-      status: null,
-      detail: null,
-      endpointName: selectedProfile.endpointName,
-    }
-    // The fallback wraps OUTSIDE the profile clamp on purpose: the clamp
-    // narrows maxTokens / inputTokenLimit to the endpoint's declared window
-    // (often a fraction of the platform model's), and a fallback turn should
-    // be bounded by what the caller actually asked for, not by the window of
-    // the endpoint that just failed.
-    const platformFallback = fallbackState.enabled ? options?.managedProvider : undefined
-    const turnProvider = platformFallback || quotaFallback
-      ? wrapEndpointFallback(limitedProvider, platformFallback, {
-          quotaFallback,
-          onFallback: (event) => {
-            if (event.reason === 'quota' && target) {
-              fallbackState.quotaProfileId = target.id
-              return
-            }
-            if (fallbackState.used) return
-            fallbackState.used = true
-            fallbackState.reason = event.reason
-            fallbackState.status = event.status
-            fallbackState.detail = event.detail
-            console.warn(
-              `[custom-llm] endpoint '${fallbackState.endpointName}' failed (${event.reason}` +
-              `${event.status === null ? '' : ` ${event.status}`}) - the platform model served the turn instead: ${event.detail}`,
-            )
-          },
-        })
-      : limitedProvider
-
-    return {
-      provider: turnProvider,
-      selector,
-      fallback: fallbackState,
-      profileId: selectedProfile.id,
-      modelTier,
-      inputTokenLimit: selectedProfile.contextWindow,
-      maxTokens: selectedProfile.maxOutputTokens,
-      // DERIVED, not fixed. `providerKeySource: 'user'` is what makes a turn
-      // cost 0 - the workspace pays its own endpoint's bill and Brian does
-      // not repay it. A turn the endpoint FAILED to serve ran on platform
-      // capacity instead, so leaving this at 'user' would be free platform
-      // serving. There are ~20 usage-recording sites reading this field
-      // (chat, every channel, public API, inter-assistant, resume-replay,
-      // and the background lanes), and every one of them reads it when it
-      // records usage, i.e. after the turn - so deriving it here fixes all
-      // of them at once and cannot be forgotten at a new one. See
-      // byo-llm-key.md -> "Endpoint failure fallback".
-      get providerKeySource(): 'user' | 'platform' {
-        return fallbackState.used ? 'platform' : 'user'
-      },
-      routeKind: 'custom',
-      supportsVision: selectedProfile.supportsVision,
-      browserUse: {
-        apiKeyEnvName: 'OPENAI_API_KEY',
-        apiKey: selectedProfile.apiKey?.trim() || 'not-required',
-        model: selectedProfile.modelId,
-        baseUrl: selectedProfile.baseUrl,
-        providerKeySource: 'user',
-      },
-    }
+    const selector = customLlmAlias(profile.id)
+    return withPolicy({
+      provider: buildProfileProvider(profile, options), selector,
+      fallback: {},
+      profileId: profile.id, modelTier, inputTokenLimit: profile.contextWindow, maxTokens: profile.maxOutputTokens,
+      providerKeySource: 'user', routeKind: 'custom', supportsVision: profile.supportsVision,
+      browserUse: { apiKeyEnvName: 'OPENAI_API_KEY', apiKey: profile.apiKey?.trim() || 'not-required',
+        model: profile.modelId, baseUrl: profile.baseUrl },
+    }, selector)
   }
+}
+
+function buildProfileProvider(p: WorkspaceCustomLlmProfileRuntime, options: RuntimeOptions): LLMProvider {
+  const fetchFn = options.fetchFn ?? (options.networkPolicy === 'public-only' ? createPublicCustomLlmFetch() : fetch)
+  // Keep probes raw. Distill PDFs only; image admission and the adapter's
+  // verified vision flag handle images without billing platform vision.
+  const provider = wrapDocumentAdaptation(wrapProvider(providerFor({
+    profileId: p.id, baseUrl: p.baseUrl, apiKey: p.apiKey, modelId: p.modelId,
+  }, fetchFn, p.supportsVision)), { nativePdf: false, vision: true, ...options.documentAdaptation })
+  return withProfileLimits(provider, p.contextWindow, p.maxOutputTokens)
 }

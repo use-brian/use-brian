@@ -66,7 +66,7 @@ import { ConversationHistoryUnavailableError } from '../db/conversation-store.js
 import { deliveryFailureAnalytics, isContextVerificationReadFailure, type ContextVerificationUnavailableError } from '../context-scope/delivery-failure.js'
 import { sanitizeDeliveryText } from '@use-brian/shared'
 import { isPersonalPlan, type ProviderAvailability } from '@use-brian/shared/model-registry'
-import type { ResolvedWorkspaceCustomLlm } from '../custom-llm-runtime.js'
+import { primaryWorkerRuntime, type ResolvedWorkspaceCustomLlm } from '../custom-llm-runtime.js'
 import { ensureServableModel } from '../model-resolution.js'
 import { admitModelSourceEvidence } from '../application-platform/model-source-authority.js'
 import type { SessionPolicy } from '../session-kind.js'
@@ -620,7 +620,8 @@ class AssistantTurnOwner {
           // A newly selected route can fall back to a different payer later,
           // even if its current model label and key source still match.
           if (this.usageSnapshot && continuationModel !== previous) {
-            this.priorSpend = { spend: structuredClone(this.usageSnapshot), keySource: previous.providerKeySource, nextTier: continuationModel.logicalTier }
+            this.spendBoundaries.push({ spend: this.usageSnapshot, keySource: this.observedKey ?? previous.providerKeySource, nextTier: continuationModel.logicalTier })
+            this.observedKey = undefined
           }
           this.preparedMainModel = continuationModel
         }
@@ -812,18 +813,13 @@ class AssistantTurnOwner {
               preparation.assertLoopContext(toolContext)
               const context = frame.context
               const previousWorker = toolContext.workerRuntime
-              const inheritsWorkspaceRoute = !previousWorker || (previousWorker.provider === model.customLlm?.provider
-                && previousWorker.model === model.customLlm.selector)
+              const inheritsWorkspaceRoute = !previousWorker || (previousWorker.provider === (model.customLlm?.primary?.provider ?? model.customLlm?.provider)
+                && previousWorker.model === model.customLlm?.selector)
               // A spawned worker inherits the promoted workspace selection. An
               // Auto continuation clears its old pin and restores worker defaults.
               let workerRuntime = previousWorker
               if (frame.mainModel && inheritsWorkspaceRoute) {
-                const promoted = nextModel.customLlm
-                workerRuntime = promoted ? {
-                  provider: promoted.provider, model: promoted.selector, modelTier: promoted.modelTier,
-                  providerKeySource: promoted.providerKeySource, inputTokenLimit: promoted.inputTokenLimit,
-                  maxTokens: promoted.maxTokens,
-                } : undefined
+                workerRuntime = primaryWorkerRuntime(nextModel.customLlm)
               }
               ready = {
                 provider: nextModel.provider, model: servedTurnModel(nextModel), systemPrompt: run.systemPrompt,
@@ -943,7 +939,19 @@ class AssistantTurnOwner {
     this.modelPreparations.push(prepared)
     return prepared
   }
-  private priorSpend: PriorTurnSpend | undefined
+  private readonly spendBoundaries: PriorTurnSpend[] = []
+  private observedKey?: 'platform' | 'user'
+  private observeSpend(snapshot: QueryUsageSnapshot) {
+    const model = this.preparedMainModel
+    if (model?.profileFallback?.serving) {
+      const key = model.providerKeySource
+      if (this.usageSnapshot && this.observedKey && (this.observedKey !== key || this.usageSnapshot.model !== snapshot.model)) {
+        this.spendBoundaries.push({ spend: this.usageSnapshot, keySource: this.observedKey, nextTier: model.logicalTier })
+      }
+      this.observedKey = key
+    }
+    this.usageSnapshot = structuredClone(snapshot)
+  }
   private billing: ReturnType<typeof captureTurnUsageBilling> | undefined
   private usageSettlement: Promise<TurnUsageSettlement> | undefined
   private running: Promise<TurnLoopResult> | undefined
@@ -953,13 +961,13 @@ class AssistantTurnOwner {
     if (this.billing || this.ran || this.closed) throw new Error('Turn billing must be registered once before running.')
     // Main selection binds once. Read only that original producer's live key
     // fact at settlement; route/store/registration mutations cannot redirect it.
-    this.billing = captureTurnUsageBilling(registration, () => this.preparedMainModel?.providerKeySource)
+    this.billing = captureTurnUsageBilling(registration, () => this.observedKey ?? this.preparedMainModel?.providerKeySource)
   }
   settleUsage(): Promise<TurnUsageSettlement> {
     if ((this.ran && !this.runDrained && this.producerOutcome !== 'completed') || (!this.ran && !this.closed)) {
       return Promise.reject(new Error('Turn usage is not terminal yet.'))
     }
-    return this.usageSettlement ??= Promise.resolve().then(() => this.billing?.(this.usage, this.priorSpend) ?? { status: this.usage ? 'not_configured' as const : 'no_usage' as const })
+    return this.usageSettlement ??= Promise.resolve().then(() => this.billing?.(this.usage, this.spendBoundaries) ?? { status: this.usage ? 'not_configured' as const : 'no_usage' as const })
   }
   private usageSnapshot:QueryUsageSnapshot|null=null
   get usage():QueryUsageSnapshot|null{return this.usageSnapshot?structuredClone(this.usageSnapshot):null}
@@ -1033,7 +1041,7 @@ class AssistantTurnOwner {
       model: { provider: model.provider, model: model.model, configuredProviders: model.configuredProviders, customLlm: model.customLlm },
       loop, sessionId: this.params.sessionId,
       policy: this.params.policy, abortController: this.params.abortController },
-      result => { this.results.add(result); this.lastResult = result }, snapshot => { this.usageSnapshot = structuredClone(snapshot) },
+      result => { this.results.add(result); this.lastResult = result }, snapshot => this.observeSpend(snapshot),
       outcome => {
         this.producerOutcome = outcome
         if (outcome === 'failed' && interactiveSink) this.interactiveToolDispatchClosed = true

@@ -201,9 +201,9 @@ describe('[COMP:engine/model-input-authority] provider attempts', () => {
     await expect(drain(dispatch(wrapEndpointFallback(primary,fallback),stateless))).rejects.toBe(refusal)
     expect(fallbackCalls).toBe(0)
   })
-  it('preserves endpoint fallback authority errors after primary network failure', async () => {
+  it('preserves endpoint fallback authority errors after primary outage', async () => {
     const refusal = denied()
-    const primary = fixtureProvider(() => (async function* () { throw new Error('Connection refused') })())
+    const primary = fixtureProvider(() => (async function* () { throw Object.assign(new Error('Provider outage'), { status: 503 }) })())
     const fallback = fixtureProvider(() => (async function* () { throw refusal })())
     await expect(drain(wrapEndpointFallback(primary,fallback).stream(request))).rejects.toBe(refusal)
   })

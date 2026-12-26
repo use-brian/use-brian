@@ -77,6 +77,19 @@ describe('[COMP:api/model-menu] personal Coding Plan', () => {
   const codingPlan = { connect: vi.fn(), remove: vi.fn(), connected: vi.fn().mockResolvedValue(true) }
   const apiKey = 'sk-sp-fictional'
 
+  it('keeps fallback consent private to the signed-in subscriber', async () => {
+    const policy = { useDeployment: true, fallbackProfileId: null }
+    const fallbackStore = { save: vi.fn(), read: vi.fn().mockResolvedValue(policy), list: vi.fn() }
+    const opts = { codingPlan, fallbackStore, customLlmEndpointStore: endpointStore as never }
+    await request(makeApp(opts, true)).patch(path).send(policy).expect(400)
+    const app = makeApp({ ...opts, hasDeploymentProvider: true }, true)
+    await request(app).patch(path.replace('u1','u2')).send(policy).expect(403)
+    await request(app).patch(path).send({ ...policy, subscriberId: 'u2' }).expect(400)
+    const response = await request(app).patch(path).send(policy).expect(200)
+    expect(fallbackStore.save).toHaveBeenCalledExactlyOnceWith({ workspaceId, selector: 'qwen-coding-plan', subscriberId: 'u1' }, 'u1', policy)
+    expect(response.body).toEqual({ enabled: true, connected: true, fallback: policy, hasDeploymentProvider: true, candidates: [] })
+  })
+
   it('keeps Beijing opt-in and subscription mutations independent', async () => {
     const tokenPlan = { ...codingPlan, connect: vi.fn() }
     const beijing = path.replace('me/qwen-coding-plan', 'aliyun-token-plan')

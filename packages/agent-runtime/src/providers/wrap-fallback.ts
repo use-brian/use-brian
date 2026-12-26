@@ -1,8 +1,7 @@
 /**
  * Provider fallback wrapper — single-vendor outage de-risk.
  *
- * Wraps a primary `LLMProvider` such that 429 (rate limited) or 5xx
- * (server-side) errors trigger a retry against a fallback provider.
+ * Built-in Auto routing may retry HTTP 429, 500, 502 or 503 on a backup.
  * Normal traffic NEVER touches the fallback — error-condition only.
  *
  * Why this exists: the chat stack is Gemini-primary. A Gemini outage or
@@ -14,6 +13,7 @@
  * Spec: docs/architecture/engine/provider-abstraction.md → "Fallback wrapper".
  * COMP tag: `providers/fallback`.
  */
+import { isContextOverflowError } from './context-budget.js'
 import type {
   LLMProvider,
   Message,
@@ -27,7 +27,17 @@ import { assertProviderInputPreparation, registerInputAdmissionOwner, captureInp
 
 // ── Error classification ───────────────────────────────────────
 
-const DEFAULT_RETRYABLE_STATUS = [429, 500, 502, 503, 504]
+const FALLBACK_STATUSES: readonly number[] = [429, 500, 502, 503]
+
+export function isFallbackStatus(status: number | null): status is number {
+  return status !== null && FALLBACK_STATUSES.includes(status)
+}
+
+export function excludesFallback(error: unknown): boolean {
+  if (isInputAuthorityError(error) || isContextOverflowError(error)) return true
+  return error instanceof Error && (['AbortError', 'TimeoutError'].includes(error.name) ||
+    (typeof error.cause === 'string' && isContextOverflowError(error.cause)))
+}
 
 export type ErrorKind = 'rate_limited' | 'server_error' | 'unknown'
 
@@ -49,15 +59,15 @@ export function extractStatus(err: unknown): number | null {
   if ('message' in err) {
     const m = (err as { message?: unknown }).message
     if (typeof m === 'string') {
-      const match = m.match(/\b(?:API error|HTTP|status)\s+(\d{3})\b/i)
+      // Arbitrary transport and SSE diagnostics are not HTTP status signals.
+      const match = m.match(/^Gemini API error (\d{3})\b/)
       if (match) return Number(match[1])
     }
   }
   return null
 }
 
-function classifyError(err: unknown): ErrorKind {
-  const status = extractStatus(err)
+function classifyStatus(status: number | null): ErrorKind {
   if (status === null) return 'unknown'
   if (status === 429) return 'rate_limited'
   if (status >= 500 && status < 600) return 'server_error'
@@ -85,7 +95,7 @@ export type FallbackAnalytics = {
 
 export type WrapFallbackOptions = {
   /**
-   * HTTP statuses that should trigger a fallback. Default: 429 + 5xx.
+   * Optionally narrow the eligible statuses (429, 500, 502 and 503).
    * `null` status (unclassifiable error) is NEVER retried — fallback is
    * only safe for transient remote failures.
    */
@@ -105,12 +115,10 @@ export type WrapFallbackOptions = {
 
 // ── Helpers ────────────────────────────────────────────────────
 
-function shouldFallback(err: unknown, retryable: number[]): { eligible: boolean; status: number | null; kind: ErrorKind } {
-  if (isInputAuthorityError(err)) return { eligible: false,status: null,kind: 'unknown' }
+function shouldFallback(err: unknown, retryable?: readonly number[]): { eligible: boolean; status: number | null; kind: ErrorKind } {
+  if (excludesFallback(err)) return { eligible: false, status: null, kind: 'unknown' }
   const status = extractStatus(err)
-  const kind = classifyError(err)
-  if (status === null) return { eligible: false, status, kind }
-  return { eligible: retryable.includes(status), status, kind }
+  return { eligible: isFallbackStatus(status) && (!retryable || retryable.includes(status)), status, kind: classifyStatus(status) }
 }
 
 /**
@@ -177,7 +185,7 @@ export function wrapFallback(
   fallback: LLMProvider,
   opts?: WrapFallbackOptions,
 ): LLMProvider {
-  const retryable = opts?.retryableStatus ?? DEFAULT_RETRYABLE_STATUS
+  const retryable = opts?.retryableStatus
   const fallbackModelName = opts?.fallbackModel ?? fallback.models[0] ?? fallback.name
 
   async function* runStream(request: ProviderRequest): AsyncIterable<StreamChunk> {
@@ -194,6 +202,7 @@ export function wrapFallback(
       return
     }
 
+    request.signal?.throwIfAborted()
     const decision = shouldFallback(peeked.error, retryable)
     if (!decision.eligible) {
       throw peeked.error
@@ -210,12 +219,7 @@ export function wrapFallback(
       await assertProviderInputPreparation(selectedFallback, fallbackRequest, request.assertInputAuthority)
       const fallbackStream = selectedFallback.stream(fallbackRequest)
       const fbPeeked = await peekFirstChunk(fallbackStream)
-      if (fbPeeked.kind === 'error') {
-        if (isInputAuthorityError(fbPeeked.error)) throw fbPeeked.error
-        // Both failed → surface the primary error (the operator cares about
-        // the root cause, not the recovery cascade).
-        throw peeked.error
-      }
+      if (fbPeeked.kind === 'error') throw fbPeeked.error
       opts?.analytics?.onFallback({
         primaryModel: request.model,
         fallbackModel: fallbackModelName,
@@ -227,7 +231,6 @@ export function wrapFallback(
       if (isInputAuthorityError(fallbackErr)) throw fallbackErr
       // Re-throw the ORIGINAL primary error so caller error handling
       // (chat route catch, analytics) keeps a stable shape.
-      if (fallbackErr === peeked.error) throw peeked.error
       throw peeked.error
     }
   }
@@ -258,6 +261,7 @@ export function wrapFallback(
           return
         }
 
+        ;(opts2?.signal ?? sessionOpts.signal)?.throwIfAborted()
         const decision = shouldFallback(peeked.error, retryable)
         if (!decision.eligible) {
           throw peeked.error
@@ -269,10 +273,7 @@ export function wrapFallback(
           if (!fallbackSession) fallbackSession = selectedFallback.createSession(fallbackSessionOpts)
           const fbStream = fallbackSession.send(messages, opts2)
           const fbPeeked = await peekFirstChunk(fbStream)
-          if (fbPeeked.kind === 'error') {
-            if (isInputAuthorityError(fbPeeked.error)) throw fbPeeked.error
-            throw peeked.error
-          }
+          if (fbPeeked.kind === 'error') throw fbPeeked.error
           opts?.analytics?.onFallback({
             primaryModel: sessionOpts.model,
             fallbackModel: fallbackModelName,
@@ -282,7 +283,6 @@ export function wrapFallback(
           yield* streamFromPeeked(fbPeeked.first, fbPeeked.rest)
         } catch (fallbackErr) {
           if (isInputAuthorityError(fallbackErr)) throw fallbackErr
-          if (fallbackErr === peeked.error) throw peeked.error
           throw peeked.error
         }
       },

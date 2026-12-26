@@ -767,8 +767,6 @@ export function dockTurnNoticeCopy(
   if (notice.notice === "budget_downgraded") return t.noticeBudgetDowngraded;
   // Server-authored English rides in `message`; prefer translated copy.
   if (notice.notice === "custom_model_image_fallback") return t.noticeCustomModelImageFallback;
-  if (notice.notice === "custom_model_quota_fallback") return t.noticeCustomModelQuotaFallback;
-  if (notice.notice === "custom_model_endpoint_fallback") return t.noticeCustomModelEndpointFallback;
   return notice.message ?? null;
 }
 
