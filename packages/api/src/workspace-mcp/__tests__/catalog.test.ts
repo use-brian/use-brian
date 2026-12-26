@@ -14,7 +14,7 @@ import { buildWorkspaceMcpCatalog } from '../catalog.js'
 
 vi.mock('@modelcontextprotocol/sdk/server/zod-json-schema-compat.js', { spy: true })
 
-function fixture(tools: Tool[]) {
+function fixture(tools: Tool[], principal: 'assistant_key' | 'oauth_token' = 'assistant_key') {
   let active = true
   const access = {
     workspaceId: 'workspace-1', userId: 'issuer-1', assistantId: 'assistant-1',
@@ -25,12 +25,12 @@ function fixture(tools: Tool[]) {
   const authority = createAuthorityLease(access, async () => active ? access : null)
   const execution = createExecutionContext({
     identity: { kind: 'programmatic', principal: {
-      kind: 'assistant_key', credentialId: 'key-1', actorUserId: 'issuer-1',
+      kind: principal, credentialId: 'key-1', actorUserId: 'issuer-1',
     }, credentialOwnerUserId: 'owner-1' },
     ownership: { kind: 'workspace', workspaceId: access.workspaceId }, access, authority,
     writeDefaults: { compartments: ['engineering'], projectIds: ['project-1'] },
     lifecycle: { sessionId: 'request-1', sessionPersisted: false,
-      channelType: 'assistant_mcp', channelId: 'key-1', abortSignal: new AbortController().signal },
+      channelType: principal === 'oauth_token' ? 'programmatic' : 'assistant_mcp', channelId: 'key-1', abortSignal: new AbortController().signal },
   })
   const context: ToolContext = {
     ...executionToolContext(execution, { appId: 'assistant-1' }),
@@ -160,8 +160,8 @@ describe('[COMP:api/workspace-mcp] native operation catalog', () => {
 })
 
 describe('[COMP:api/workspace-mcp] compact operation discovery', () => {
-  async function compact(operations: Tool[] = [operation()]) {
-    const f = fixture(operations)
+  async function compact(operations: Tool[] = [operation()], principal?: 'assistant_key' | 'oauth_token') {
+    const f = fixture(operations, principal)
     const executeOperation = vi.fn(async (invocation: { execute: () => Promise<unknown> }) => invocation.execute())
     const admission = { ...f.admission, executeOperation }
     const resolve = async () => admission
@@ -170,6 +170,17 @@ describe('[COMP:api/workspace-mcp] compact operation discovery', () => {
     const schema = async (name = 'saveTask') => (await helper('getWorkspaceOperationSchema').handler({ name })).structuredContent!.data as { schemaRevision: string; inputSchema: unknown }
     return { ...f, admission, executeOperation, helper, schema, resolve }
   }
+
+  it('withdraws workspace identity wherever the context read is no longer admitted', async () => {
+    const f = await compact([operation({ name: 'getWorkspaceContext', isReadOnly: true })], 'oauth_token')
+    const name = 'getConnectedWorkspace'
+    const alias = f.helper(name)
+    const { schemaRevision } = await f.schema(name)
+    f.admission.operationNames.clear()
+    expect(await alias.handler({})).toMatchObject({ isError: true, structuredContent: { code: 'operation_unavailable' } })
+    expect(await f.helper('searchWorkspaceOperations').handler({})).toMatchObject({ structuredContent: { data: { operations: [] } } })
+    expect(await f.helper('callWorkspaceOperation').handler({ name, schemaRevision })).toMatchObject({ isError: true })
+  })
 
   it('returns exact schemas and calls the canonical operation with the original receipt identity', async () => {
     const f = await compact()
