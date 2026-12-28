@@ -443,6 +443,17 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   const roster=await restore.loadPortableRoster()
   expect(roster.triggers['external_services.external_service_mode_guard']).toMatchObject({class:'fires',events:['update']})
  })
+ it('authenticates the directory email consent guard and keeps it active during restore', {timeout:pairedProfileTimeout}, async()=>{
+  const releases=await import(new URL('installation-release.mjs',directory).href)
+  const head='8414_directory_email_consent.sql'
+  const [previous,current]=await Promise.all([releases.currentReleaseSource('8413_external_service_membership.sql'),releases.currentReleaseSource(head)])
+  expect(current.portableSuccessor.migrations).toEqual([...previous.portableSuccessor.migrations,head])
+  expect(current.additionalCatalogs).toEqual([...previous.additionalCatalogs,expect.objectContaining({
+   scope:{functions:['directory_email_consent_guard'],tables:['oauth_authorizations'],types:[],triggers:['directory_email_consent_guard']},
+  })])
+  const roster=await restore.loadPortableRoster()
+  expect(roster.triggers['oauth_authorizations.directory_email_consent_guard']).toMatchObject({class:'fires',events:['update']})
+ })
  it('classifies every inventoried table exactly once with a reviewed rule',async()=>{
   const roster=await restore.loadPortableRoster()
   const entries=Object.entries(roster.tables) as [string,{class:string;rule:string;slots?:string[];forceRls?:unknown;generated?:string[];identity?:string[]}][]

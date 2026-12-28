@@ -73,6 +73,7 @@ import { workspacePlanRelease } from './installation-authentication-8410.mjs'
 import { externalDependencyRelease } from './installation-authentication-8411.mjs'
 import { profileFallbackRelease } from './installation-authentication-8412.mjs'
 import { serviceMembershipRelease } from './installation-authentication-8413.mjs'
+import { directoryEmailRelease } from './installation-authentication-8414.mjs'
 import * as release8377 from './installation-authentication-8377.mjs'
 import * as release8376 from './installation-authentication-8376.mjs'
 import * as release8375 from './installation-authentication-8375.mjs'
@@ -169,6 +170,7 @@ const profiles=new Map([
  [externalDependencyRelease.migration,externalDependencyRelease],
  [profileFallbackRelease.migration,profileFallbackRelease],
  [serviceMembershipRelease.migration,serviceMembershipRelease],
+ [directoryEmailRelease.migration,directoryEmailRelease],
 ])
 export const hasInstallationRelease=head=>profiles.has(head)
 function profileForRelease(head){

@@ -39,6 +39,7 @@ describe('[COMP:api/migration-order] Migration file ordering', () => {
       '8411_batched_external_source_dependencies.sql',
       '8412_model_profile_fallback.sql',
       '8413_external_service_membership.sql',
+      '8414_directory_email_consent.sql',
     ]
     expect(orderMigrationFiles([{ dir: '/open', files: [...files].reverse() }]).map(row => row.file)).toEqual(files)
   })
