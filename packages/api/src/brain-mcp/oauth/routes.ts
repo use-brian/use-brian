@@ -64,7 +64,7 @@ export type OAuthRoutesOptions = {
   applicationConsent?: {
     applicationId: string
     audience?: 'application' | 'service'
-    authorize(clientId: string, redirectUri: string): Promise<{ revision: string } | null>
+    authorize(clientId: string, redirectUri: string, scope: OAuthScope): Promise<{ revision: string } | null>
     choices(userId: string, request: OAuthConsentRequest): Promise<{ workspaces: Array<{ id: string; name: string; iconUrl: string | null; iconSeed: number }>; application: unknown } | null>
     issue(params: { userId: string; workspaceId: string; request: OAuthConsentRequest; review: string; scope: OAuthScope }): Promise<{ codePlaintext: string } | { error: 'application_not_qualified' } | null>
   }
@@ -239,7 +239,7 @@ export function oauthRoutes(opts: OAuthRoutesOptions): Router {
       return
     }
     const scope: OAuthScope = scopeRaw === 'read' ? 'read' : 'read_write'
-    const application = opts.applicationConsent ? await opts.applicationConsent.authorize(clientId, redirectUri) : null
+    const application = opts.applicationConsent ? await opts.applicationConsent.authorize(clientId, redirectUri, scope) : null
     if (opts.applicationConsent && !application) { res.status(400).json({ error: 'invalid_client' }); return }
 
     const consentReq: OAuthConsentRequest = {

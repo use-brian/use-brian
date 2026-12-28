@@ -138,7 +138,7 @@ export type OAuthAuthorizationStore = {
   }): Promise<{ row: OAuthAuthorizationRow; tokens: MintedTokenPair } | null>
 
   /** Hot-path lookup by id (extracted from oat_* token). System-level. */
-  getByIdSystem(id: string): Promise<OAuthAuthorizationWithSecrets | null>
+  getByIdSystem(id: string, serviceMode?: 'canonical' | 'membership'): Promise<OAuthAuthorizationWithSecrets | null>
 
   /** Fire-and-forget on a successful MCP call. System-level. */
   touchLastUsedAt(id: string): Promise<void>
@@ -288,7 +288,7 @@ export function createDbOAuthAuthorizationStore(profile: OAuthAuthorizationAudie
         const result = await query<OAuthAuthorizationRow>(`WITH admitted AS MATERIALIZED (
           SELECT s.id FROM external_services s JOIN workspace_members m ON m.workspace_id=s.workspace_id AND m.user_id=$3
           WHERE s.id=$10 AND s.workspace_id=$4 AND s.oauth_client_id=$2 AND s.revision::text=$11
-            AND s.status='active' AND $9=ANY(s.redirect_uris)
+            AND s.status='active' AND $9=ANY(s.redirect_uris) AND (s.access_mode='canonical' OR $5='read')
         ), revoked AS (
           UPDATE oauth_authorizations SET revoked_at=now(),access_token_hash=NULL,refresh_token_hash=NULL,code_hash=NULL
           WHERE client_id=$2 AND user_id=$3 AND workspace_id=$4 AND audience='service' AND external_service_id=$10
@@ -492,14 +492,18 @@ export function createDbOAuthAuthorizationStore(profile: OAuthAuthorizationAudie
       }
     },
 
-    async getByIdSystem(id) {
+    async getByIdSystem(id, serviceMode = 'canonical') {
+      // Bind the resource family before any service-specific data is loaded.
+      const modeFilter = serviceId ? `AND EXISTS (SELECT 1 FROM external_services s
+        WHERE s.id=oauth_authorizations.external_service_id AND s.access_mode=$2)` : ''
       const result = await query<OAuthAuthorizationWithSecrets>(
         `SELECT ${COLS_WITH_SECRETS}
          FROM oauth_authorizations
          WHERE id = $1 AND ${audienceSql()}${applicationCurrentSql()}
+           ${modeFilter}
            AND EXISTS (SELECT 1 FROM oauth_clients c WHERE c.client_id=oauth_authorizations.client_id AND c.revoked_at IS NULL)
          LIMIT 1`,
-        [id],
+        serviceId ? [id, serviceMode] : [id],
       )
       return result.rows[0] ?? null
     },

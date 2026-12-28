@@ -267,6 +267,7 @@ export const zhCN: Dictionary = {
     "loading": "正在读取当前权限...",
     "unavailable": "当前无法访问，或审核内容已变更。请打开新的登录请求。",
     "unnamed": "应用",
+    "membershipExplanation": "此服务可以确认你的工作区成员身份、读取你的名称和头像，并查询成员的名称和 ID。",
     "serviceExplanation": "访问权限会随你当前的部门保密级别和项目权限更新。",
     "workspace": "工作区",
     "scope": "访问范围",

@@ -256,6 +256,7 @@ export const ja: Dictionary = {
     "loading": "現在のアクセス権を確認中...",
     "unavailable": "アクセスできないか、審査内容が変更されました。新しいサインイン要求を開いてください。",
     "unnamed": "アプリケーション",
+    "membershipExplanation": "このサービスはワークスペースへの参加を確認し、あなたの名前とアバターを読み取り、メンバーの名前と ID を検索できます。",
     "serviceExplanation": "アクセスには、現在の部門の機密区分とプロジェクトの権限が適用されます。",
     "workspace": "ワークスペース",
     "scope": "アクセス権",

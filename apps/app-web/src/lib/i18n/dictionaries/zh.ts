@@ -256,6 +256,7 @@ export const zh: Dictionary = {
     "loading": "正在讀取目前權限...",
     "unavailable": "目前無法存取，或審閱內容已變更。請開啟新的登入請求。",
     "unnamed": "應用程式",
+    "membershipExplanation": "此服務可以確認你的工作區成員身分、讀取你的名稱和頭像，並查詢成員的名稱和 ID。",
     "serviceExplanation": "存取權限會隨你目前的部門機密等級和專案權限更新。",
     "workspace": "工作區",
     "scope": "存取範圍",

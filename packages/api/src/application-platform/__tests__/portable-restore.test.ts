@@ -432,6 +432,17 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   expect(current.additionalCatalogs.at(-1).scope.tables).toEqual(['model_profile_fallbacks','workspace_custom_llm_endpoints'])
   expect((await restore.loadPortableRoster()).tables.model_profile_fallbacks).toEqual({class:'derived',rule:'D-model-fallback'})
  })
+ it('preserves service modes and their immutable update guard on restore', {timeout:pairedProfileTimeout}, async()=>{
+  const releases=await import(new URL('installation-release.mjs',directory).href)
+  const head='8413_external_service_membership.sql'
+  const [previous,current]=await Promise.all([releases.currentReleaseSource('8412_model_profile_fallback.sql'),releases.currentReleaseSource(head)])
+  expect(current.portableSuccessor.migrations).toEqual([...previous.portableSuccessor.migrations,head])
+  expect(current.additionalCatalogs.at(-1).scope).toEqual({
+   functions:['external_service_mode_guard'],tables:['external_services'],types:[],triggers:['external_service_mode_guard'],
+  })
+  const roster=await restore.loadPortableRoster()
+  expect(roster.triggers['external_services.external_service_mode_guard']).toMatchObject({class:'fires',events:['update']})
+ })
  it('classifies every inventoried table exactly once with a reviewed rule',async()=>{
   const roster=await restore.loadPortableRoster()
   const entries=Object.entries(roster.tables) as [string,{class:string;rule:string;slots?:string[];forceRls?:unknown;generated?:string[];identity?:string[]}][]

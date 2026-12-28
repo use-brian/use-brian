@@ -5,13 +5,14 @@ import { createDbOAuthAuthorizationStore } from '../db/oauth-authorization-store
 import { signOAuthState, verifyOAuthState } from '../oauth-state.js'
 import type { OAuthRoutesOptions } from '../brain-mcp/oauth/routes.js'
 import type { OAuthConsentRequest } from '../brain-mcp/oauth/codes.js'
+import { loadServiceMember } from './membership.js'
 import { loadExternalServiceAccessSystem } from './context.js'
 export const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 export async function loadExternalServiceSystem(id:string) {
   const result = await query<{
-    id: string; workspaceId: string; clientId: string; revision: string; name: string;
+    accessMode: 'canonical' | 'membership'; id: string; workspaceId: string; clientId: string; revision: string; name: string;
     workspaceName: string; iconUrl: string | null; iconSeed: number; redirectUris: string[]
-  }>(`SELECT s.id, s.workspace_id AS "workspaceId", s.oauth_client_id AS "clientId", s.revision::text,
+  }>(`SELECT s.id, s.access_mode AS "accessMode", s.workspace_id AS "workspaceId", s.oauth_client_id AS "clientId", s.revision::text,
       s.name, w.name AS "workspaceName", w.icon_url AS "iconUrl", COALESCE(w.icon_seed, 0) AS "iconSeed",
       s.redirect_uris AS "redirectUris"
     FROM external_services s JOIN workspaces w ON w.id=s.workspace_id
@@ -26,11 +27,17 @@ export function createExternalServiceConsentAdapter(serviceId:string,secret:stri
  }
  async function review(userId:string,request:OAuthConsentRequest) {
   const service=await matching(request);if(!service)return null
+  if (service.accessMode === 'membership') {
+   if (request.scope !== 'read') return null
+   const member = await loadServiceMember(service.workspaceId,userId)
+   const access = {accessMode:'membership'}
+   return member ? {service,access,review:digest({userId,request,access,memberId:member.id})} : null
+  }
   const access=await loadExternalServiceAccessSystem(service.workspaceId,userId);if(!access)return null
   return {service,access,review:digest({userId,request,access})}
  }
  return {applicationId:serviceId,audience:'service',
-  async authorize(clientId,redirectUri){const s=await loadExternalServiceSystem(serviceId);return s&&s.clientId===clientId&&s.redirectUris.includes(redirectUri)?{revision:s.revision}:null},
+  async authorize(clientId,redirectUri,scope){const s=await loadExternalServiceSystem(serviceId);return s&&(s.accessMode==='canonical'||scope==='read')&&s.clientId===clientId&&s.redirectUris.includes(redirectUri)?{revision:s.revision}:null},
   async choices(userId,request){const current=await review(userId,request);if(!current)return null
    const { workspaceId, workspaceName, iconUrl, iconSeed } = current.service
    return {
@@ -39,7 +46,7 @@ export function createExternalServiceConsentAdapter(serviceId:string,secret:stri
     serviceAccess: current.access,
    }
   },
-  async issue(input){const current=await review(input.userId,input.request);if(!current||input.workspaceId!==current.service.workspaceId||verifyOAuthState(input.review,secret)!==current.review)return null
+  async issue(input){const current=await review(input.userId,input.request);if(!current||(current.service.accessMode==='membership'&&input.scope!=='read')||input.workspaceId!==current.service.workspaceId||verifyOAuthState(input.review,secret)!==current.review)return null
    return createDbOAuthAuthorizationStore({audience:'service',serviceId}).createGrantWithCode({clientId:current.service.clientId,userId:input.userId,workspaceId:input.workspaceId,
     scope:input.scope,codeChallenge:input.request.codeChallenge,redirectUri:input.request.redirectUri,externalServiceRevision:current.service.revision})
   },

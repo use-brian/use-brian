@@ -269,6 +269,7 @@ export const en = {
     "loading": "Reading current access...",
     "unavailable": "Access is unavailable or the review changed. Open a fresh sign-in request.",
     "unnamed": "Application",
+    "membershipExplanation": "This service can confirm your workspace membership, read your name and avatar, and look up member names and IDs.",
     "serviceExplanation": "Access follows your current department clearances and project permissions.",
     "workspace": "Workspace",
     "scope": "Access",

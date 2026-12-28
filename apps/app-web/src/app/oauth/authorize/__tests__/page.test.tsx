@@ -34,6 +34,14 @@ describe('[COMP:app-web/application-consent] OSS application consent page',()=>{
  it('holds access on a denied current review without exposing an Allow action',async()=>{
   api.fetchApplicationConsent.mockRejectedValue(Error('access_unavailable'));await mount();expect(container.querySelector('[role="alert"]')).not.toBeNull();expect(allow()).toBeUndefined();
  });
+ it('explains a membership service without promising record access',async()=>{
+  api.service=true;
+  api.fetchApplicationConsent.mockResolvedValue({...review,scope:'read',serviceAccess:{accessMode:'membership'},application:{...review.application,resources:[]}});
+  await mount();
+  expect(container.textContent).toContain(en.applicationConsent.membershipExplanation);
+  expect(container.textContent).not.toContain(en.applicationConsent.serviceExplanation);
+  expect(allow()).toBeDefined();
+ });
  it('reviews independently deployed service identity and passes the exact service audience to Allow',async()=>{
   api.service=true;api.fetchApplicationConsent.mockResolvedValue({...review,application:{...review.application,resources:[]}});api.decideApplicationConsent.mockReturnValue(new Promise(()=>{}));await mount();
   expect(container.querySelector('h1')?.textContent).toBe('Connect to Fictional portal');

@@ -2,8 +2,8 @@
   "format": 1,
   "status": "reviewed contract; fail closed on any unknown table, sequence, trigger, policy or reference",
   "inventory": {
-    "ledgerCount": 889,
-    "ledgerHead": "8412_model_profile_fallback.sql"
+    "ledgerCount": 890,
+    "ledgerHead": "8413_external_service_membership.sql"
   },
   "rules": {
     "D1-ledger": "Migration ledger. The target ledger is produced by the shipped installer; the archived source ledger is retained as original proof and must name the same shipped release.",
@@ -320,7 +320,7 @@
     "authorityEpochTables": 7,
     "transactionBoundTables": 15,
     "sequences": 6,
-    "triggers": 1522,
+    "triggers": 1523,
     "suspendedTriggers": 419,
     "deferredReferences": 23
   },
@@ -9668,6 +9668,14 @@
       "class": "fires:recovery-capture",
       "events": [
         "insert",
+        "update"
+      ]
+    },
+    "external_services.external_service_mode_guard": {
+      "function": "external_service_mode_guard()",
+      "tgtype": 19,
+      "class": "fires",
+      "events": [
         "update"
       ]
     },
