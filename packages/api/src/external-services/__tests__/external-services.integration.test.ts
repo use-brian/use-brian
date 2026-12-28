@@ -102,6 +102,52 @@ describe('[COMP:api/external-services] native registered service OAuth and curre
   expect((await post('/members',{id:owner})).body).toEqual(page.body)
   expect((await post('/members',{id:outsider})).body).toEqual({members:[]})
   expect((await post('/members',{id:owner,fields:['email']})).status).toBe(400)
+  const prior=process.env.BRIAN_DIRECTORY_EMAIL_SERVICES
+  try {
+   process.env.BRIAN_DIRECTORY_EMAIL_SERVICES=workspaceId+':'+randomUUID()
+   const oldReview=await consent(service,ownerToken,'read')
+   expect(oldReview.review.body.serviceAccess).toEqual({accessMode:'membership'})
+   const approve=(review:typeof oldReview)=>request(app).post(review.base+'/consent').set('Authorization','Bearer '+ownerToken)
+    .send({req:review.signed,decision:'allow',workspaceId,review:review.review.body.application.review})
+   const oldGrant=await connect(service,'read',ownerToken)
+   const adminRead=(bearer:string,body:object,path='/members?include=email') =>
+    request(app).post(base+path).set('Authorization','Bearer '+bearer).send(body)
+   const search={query:'owner',limit:10}
+   const email=`owner-${owner}@example.com`, addressSearch={query:email.toUpperCase(),limit:10}
+   process.env.BRIAN_DIRECTORY_EMAIL_SERVICES=workspaceId+':'+service.id
+   expect((await approve(oldReview)).status).toBe(409)
+   expect((await adminRead(oldGrant.token,search)).body).toEqual(page.body)
+   expect((await adminRead(oldGrant.token,addressSearch)).body).toEqual({members:[]})
+   const rotated=await request(app).post(oldGrant.base+'/token').type('form')
+    .send({grant_type:'refresh_token',client_id:service.clientId,refresh_token:oldGrant.refresh}).expect(200)
+   expect((await adminRead(rotated.body.access_token,search)).body).toEqual(page.body)
+   expect((await adminRead(rotated.body.access_token,addressSearch)).body).toEqual({members:[]})
+   expect((await post('/members?include=email',search)).body).toEqual(page.body)
+   expect((await consent(service,memberToken,'read')).review.body.serviceAccess).toEqual({accessMode:'membership'})
+   expect((await consent(service,ownerToken,'read')).review.body.serviceAccess).toEqual({accessMode:'membership-email'})
+   const admin=await connect(service,'read',ownerToken)
+   expect((await adminRead(admin.token,search,'/members')).body).toEqual(page.body)
+   expect((await adminRead(admin.token,{id:owner})).body).toEqual(page.body)
+   expect((await adminRead(admin.token,addressSearch)).body).toEqual({members:[{...page.body.members[0],email}]})
+   expect((await adminRead(admin.token,{query:outsider,limit:10})).body).toEqual({members:[]})
+   const pending=await consent(service,ownerToken,'read')
+   delete process.env.BRIAN_DIRECTORY_EMAIL_SERVICES
+   expect((await approve(pending)).status).toBe(409)
+   expect((await consent(service,ownerToken,'read')).review.body.serviceAccess).toEqual({accessMode:'membership'})
+   expect((await adminRead(admin.token,search)).body).toEqual(page.body)
+   process.env.BRIAN_DIRECTORY_EMAIL_SERVICES=workspaceId+':'+service.id
+   await pool.query("UPDATE workspace_members SET role='member' WHERE workspace_id=$1 AND user_id=$2",[workspaceId,owner])
+   expect((await adminRead(admin.token,addressSearch)).body).toEqual({members:[]})
+   await expect(pool.query("UPDATE oauth_authorizations SET directory_email_membership_id=NULL WHERE external_service_id=$1 AND directory_email_membership_id IS NOT NULL",[service.id]))
+    .rejects.toThrow('directory_email_consent_immutable')
+   await pool.query("UPDATE workspace_members SET role='owner' WHERE workspace_id=$1 AND user_id=$2",[workspaceId,owner])
+   await request(app).post(base+'/oauth/revoke').type('form').send({token:admin.token}).expect(200)
+   expect((await adminRead(admin.token,addressSearch)).status).toBe(401)
+  } finally {
+   await pool.query("UPDATE workspace_members SET role='owner' WHERE workspace_id=$1 AND user_id=$2",[workspaceId,owner])
+   if(prior===undefined)delete process.env.BRIAN_DIRECTORY_EMAIL_SERVICES
+   else process.env.BRIAN_DIRECTORY_EMAIL_SERVICES=prior
+  }
   const other=await register(), canonical=await connect(other,'read')
   expect((await request(app).get(`/api/external-services/${other.id}/membership`).set('Authorization',`Bearer ${canonical.token}`)).status).toBe(401)
   await request(app).delete(`/api/external-services/workspaces/${workspaceId}/${service.id}`).set('Authorization',`Bearer ${ownerToken}`).expect(204)

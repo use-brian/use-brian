@@ -69,6 +69,7 @@ export type OAuthAuthorizationWithClient = OAuthAuthorizationRow & {
 }
 
 type OAuthAuthorizationWithSecrets = OAuthAuthorizationRow & {
+  directoryEmailMembershipId?: string | null
   codeHash: string | null
   codeExpiresAt: Date | null
   codeChallenge: string | null
@@ -100,6 +101,7 @@ export type OAuthAuthorizationStore = {
     /** Only the explicit application audience accepts a reviewed maximum. */
     workspaceMcpConsent?: WorkspaceMcpConsent
     externalServiceRevision?: string
+    directoryEmailMembershipId?: string
     applicationConsent?: { grantIds: string[]; maximumHash: string; clientRevision: string;activationVersion?:string|null }
   }): Promise<{ row: OAuthAuthorizationRow; codePlaintext: string }>
 
@@ -184,6 +186,7 @@ const COLS_ROW = `
 
 const COLS_WITH_SECRETS = `
   ${COLS_ROW},
+  to_jsonb(oauth_authorizations)->>'directory_email_membership_id' AS "directoryEmailMembershipId",
   code_hash                AS "codeHash",
   code_expires_at          AS "codeExpiresAt",
   code_challenge           AS "codeChallenge",
@@ -289,14 +292,15 @@ export function createDbOAuthAuthorizationStore(profile: OAuthAuthorizationAudie
           SELECT s.id FROM external_services s JOIN workspace_members m ON m.workspace_id=s.workspace_id AND m.user_id=$3
           WHERE s.id=$10 AND s.workspace_id=$4 AND s.oauth_client_id=$2 AND s.revision::text=$11
             AND s.status='active' AND $9=ANY(s.redirect_uris) AND (s.access_mode='canonical' OR $5='read')
+            AND ($12::uuid IS NULL OR (s.access_mode='membership' AND m.id=$12 AND m.role IN ('owner','admin')))
         ), revoked AS (
           UPDATE oauth_authorizations SET revoked_at=now(),access_token_hash=NULL,refresh_token_hash=NULL,code_hash=NULL
           WHERE client_id=$2 AND user_id=$3 AND workspace_id=$4 AND audience='service' AND external_service_id=$10
             AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM admitted) RETURNING id
         ) INSERT INTO oauth_authorizations(id,client_id,user_id,workspace_id,scope,code_hash,code_expires_at,code_challenge,code_redirect_uri,
-          audience,external_service_id,external_service_revision)
-          SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,'service',$10,$11::bigint FROM admitted RETURNING ${COLS_ROW}`,
-          [id,params.clientId,params.userId,params.workspaceId,params.scope,codeHash,codeExpiresAt,params.codeChallenge,params.redirectUri,serviceId,params.externalServiceRevision])
+          audience,external_service_id,external_service_revision,directory_email_membership_id)
+          SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,'service',$10,$11::bigint,$12 FROM admitted RETURNING ${COLS_ROW}`,
+          [id,params.clientId,params.userId,params.workspaceId,params.scope,codeHash,codeExpiresAt,params.codeChallenge,params.redirectUri,serviceId,params.externalServiceRevision,params.directoryEmailMembershipId??null])
         if (!result.rows[0]) throw new Error('Service access changed')
         return { row: result.rows[0], codePlaintext: code.plaintext }
       }

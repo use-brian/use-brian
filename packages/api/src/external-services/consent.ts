@@ -5,7 +5,7 @@ import { createDbOAuthAuthorizationStore } from '../db/oauth-authorization-store
 import { signOAuthState, verifyOAuthState } from '../oauth-state.js'
 import type { OAuthRoutesOptions } from '../brain-mcp/oauth/routes.js'
 import type { OAuthConsentRequest } from '../brain-mcp/oauth/codes.js'
-import { loadServiceMember } from './membership.js'
+import { directoryEmailEnabled, loadServiceMember } from './membership.js'
 import { loadExternalServiceAccessSystem } from './context.js'
 export const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 export async function loadExternalServiceSystem(id:string) {
@@ -30,8 +30,11 @@ export function createExternalServiceConsentAdapter(serviceId:string,secret:stri
   if (service.accessMode === 'membership') {
    if (request.scope !== 'read') return null
    const member = await loadServiceMember(service.workspaceId,userId)
-   const access = {accessMode:'membership'}
-   return member ? {service,access,review:digest({userId,request,access,memberId:member.id})} : null
+   if (!member) return null
+   const directoryEmailMembershipId = member.administrator && directoryEmailEnabled(service.workspaceId,serviceId) ? member.id : undefined
+   // Older consent clients reject the expanded mode instead of understating its scope.
+   const access = {accessMode:directoryEmailMembershipId ? 'membership-email' : 'membership'}
+   return {service,access,directoryEmailMembershipId,review:digest({userId,request,access,memberId:member.id})}
   }
   const access=await loadExternalServiceAccessSystem(service.workspaceId,userId);if(!access)return null
   return {service,access,review:digest({userId,request,access})}
@@ -48,6 +51,7 @@ export function createExternalServiceConsentAdapter(serviceId:string,secret:stri
   },
   async issue(input){const current=await review(input.userId,input.request);if(!current||(current.service.accessMode==='membership'&&input.scope!=='read')||input.workspaceId!==current.service.workspaceId||verifyOAuthState(input.review,secret)!==current.review)return null
    return createDbOAuthAuthorizationStore({audience:'service',serviceId}).createGrantWithCode({clientId:current.service.clientId,userId:input.userId,workspaceId:input.workspaceId,
+    directoryEmailMembershipId:'directoryEmailMembershipId' in current ? current.directoryEmailMembershipId : undefined,
     scope:input.scope,codeChallenge:input.request.codeChallenge,redirectUri:input.request.redirectUri,externalServiceRevision:current.service.revision})
   },
  }

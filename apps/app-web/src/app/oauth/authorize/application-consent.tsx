@@ -142,7 +142,10 @@ export function ApplicationConsent() {
               </div>
             </dl>
             {service && (
-              <p className="mt-3 text-sm leading-relaxed text-muted-foreground">{review.serviceAccess?.accessMode === "membership" ? t.membershipExplanation : t.serviceExplanation}</p>
+              <p className="mt-3 text-sm leading-relaxed text-muted-foreground">{
+                review.serviceAccess?.accessMode === "membership-email" ? t.directoryEmailExplanation
+                  : review.serviceAccess?.accessMode === "membership" ? t.membershipExplanation : t.serviceExplanation
+              }</p>
             )}
             {review.application.resources.length > 0 && (
               <div className="mt-5 space-y-2">

@@ -34,6 +34,14 @@ describe('[COMP:app-web/application-consent] OSS application consent page',()=>{
  it('holds access on a denied current review without exposing an Allow action',async()=>{
   api.fetchApplicationConsent.mockRejectedValue(Error('access_unavailable'));await mount();expect(container.querySelector('[role="alert"]')).not.toBeNull();expect(allow()).toBeUndefined();
  });
+ it('shows email disclosure before a directory administrator approves',async()=>{
+  api.service=true;
+  api.fetchApplicationConsent.mockResolvedValue({...review,scope:'read',serviceAccess:{accessMode:'membership-email'},application:{...review.application,resources:[]}});
+  await mount();
+  expect(container.textContent).toContain(en.applicationConsent.directoryEmailExplanation);
+  expect(container.textContent).not.toContain(en.applicationConsent.membershipExplanation);
+  expect(allow()).toBeDefined();
+ });
  it('explains a membership service without promising record access',async()=>{
   api.service=true;
   api.fetchApplicationConsent.mockResolvedValue({...review,scope:'read',serviceAccess:{accessMode:'membership'},application:{...review.application,resources:[]}});

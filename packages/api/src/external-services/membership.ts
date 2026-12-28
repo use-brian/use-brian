@@ -11,32 +11,42 @@ const selection = z.union([
   z.object({query:z.string().max(512).trim(), limit:z.number().int().min(1).max(100)}).strict(),
 ])
 
+export function directoryEmailEnabled(workspaceId:string, serviceId:string) {
+  return process.env.BRIAN_DIRECTORY_EMAIL_SERVICES?.split(',').some(value=>value.trim()===workspaceId+':'+serviceId) ?? false
+}
+
 // Only the account and its active human membership take part in this proof.
 export async function loadServiceMember(workspaceId:string, userId:string, profile=false) {
-  const result = await query<{id:string; name:string|null; avatarUrl:string|null}>(`
-    SELECT m.id, CASE WHEN $3 THEN u.name END AS name,
+  const result = await query<{id:string; name:string|null; avatarUrl:string|null; administrator:boolean}>(`
+    SELECT m.id, m.role IN ('owner','admin') AS administrator, CASE WHEN $3 THEN u.name END AS name,
       CASE WHEN $3 THEN u.avatar_url END AS "avatarUrl"
     FROM workspace_members m JOIN users u ON u.id=m.user_id AND u.auth_provider<>'channel'
     WHERE m.workspace_id=$1 AND m.user_id=$2`, [workspaceId,userId,profile])
   return result.rows[0]
 }
 
-async function roster(workspaceId:string, input:z.infer<typeof selection>) {
+const emailLabel = z.string().trim().max(320).email()
+async function roster(workspaceId:string, input:z.infer<typeof selection>, emailMembership?:string) {
   const args = 'id' in input ? [workspaceId,input.id,null,1] : [workspaceId,null,input.query,input.limit]
-  // Return the same bounded label for point reads and searches. An account
-  // without a display name has an ID as its label, never a private email.
-  const result = await query<{id:string; membership:string; name:string}>(`
+  // Check authority before matching on an address, including for empty results.
+  const result = await query<{id:string; membership:string; name:string; email:string|null}>(`
     WITH roster AS (
-      SELECT m.user_id AS id,m.id AS membership,coalesce(nullif(btrim(u.name),''),m.user_id::text) AS name
+      SELECT m.user_id AS id,m.id AS membership,coalesce(nullif(btrim(u.name),''),m.user_id::text) AS name,
+        CASE WHEN $5::uuid IS NOT NULL AND EXISTS (
+          SELECT 1 FROM workspace_members viewer
+          WHERE viewer.workspace_id=$1 AND viewer.id=$5 AND viewer.role IN ('owner','admin')
+        ) THEN u.email END AS email
       FROM workspace_members m JOIN users u ON u.id=m.user_id AND u.auth_provider<>'channel'
       WHERE m.workspace_id=$1 AND ($2::uuid IS NULL OR m.user_id=$2)
     )
-    SELECT id,membership,name FROM roster
+    SELECT id,membership,name,email FROM roster
       WHERE $3::text IS NULL OR id::text=lower($3) OR strpos(lower(name),lower($3))>0
-      ORDER BY id LIMIT $4`, args)
-  return result.rows.map(({id,membership,name}) => {
+        OR strpos(lower(email),lower($3))>0
+      ORDER BY id LIMIT $4`, [...args,emailMembership ?? null])
+  return result.rows.map(({id,membership,name,email}) => {
     const displayName = name.trim() && name.length<=512 ? name.trim() : id
-    return {id, displayName, version:digest([workspaceId,id,membership,displayName])}
+    const label = emailLabel.safeParse(email)
+    return {id, displayName, ...(label.success ? {email:label.data} : {}), version:digest([workspaceId,id,membership,displayName])}
   })
 }
 
@@ -51,13 +61,21 @@ async function serve(req: Request, directory:boolean) {
   const profile = !directory && req.query.include==='identity'
   const member = await loadServiceMember(workspaceId,userId,profile)
   if (!member) return null
-  const result = directory
-    ? {members:await roster(workspaceId,selection.parse(req.body))}
+  const lookup = directory ? selection.parse(req.body) : undefined
+  const emailMembership = lookup && 'query' in lookup && req.query.include==='email' &&
+    directoryEmailEnabled(workspaceId,serviceId) && member.administrator &&
+    member.id===row.directoryEmailMembershipId ? member.id : undefined
+  const result = lookup
+    ? {members:await roster(workspaceId,lookup,emailMembership)}
     : {version:1,serviceId,workspaceId,userId,authorizationId,
        revision:digest([serviceId,workspaceId,userId,authorizationId,member.id]),
        ...(profile ? serviceProfile(member) : {})}
   // getByIdSystem revalidates registration, membership and revocation.
   const fresh = await current(row.accessTokenHash)
+  if (emailMembership) {
+    const viewer = await loadServiceMember(workspaceId,userId)
+    if (!viewer?.administrator || viewer.id!==emailMembership || !directoryEmailEnabled(workspaceId,serviceId)) return null
+  }
   return fresh && fresh.workspaceId===workspaceId && fresh.userId===userId && fresh.scope==='read' ? result : null
 }
 

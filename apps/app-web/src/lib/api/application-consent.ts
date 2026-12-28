@@ -14,7 +14,7 @@ const reviewSchema = z.object({
   clientName: z.string().nullable(),
   clientUri: z.string().nullable(),
   scope: z.enum(['read', 'read_write']),
-  serviceAccess: z.object({accessMode:z.literal('membership').optional()}).optional(),
+  serviceAccess: z.object({accessMode:z.enum(['membership','membership-email']).optional()}).optional(),
   workspaces: z.array(z.object({
     id: uuid,
     name: z.string(),
