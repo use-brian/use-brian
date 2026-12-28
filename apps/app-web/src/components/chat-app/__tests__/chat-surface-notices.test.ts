@@ -44,8 +44,6 @@ const notices: ConversationNotice[] = [
   { code: "queued" },
   { code: "turnNotice", notice: "budget_downgraded" },
   { code: "turnNotice", notice: "custom_model_image_fallback" },
-  { code: "turnNotice", notice: "custom_model_endpoint_fallback" },
-  { code: "turnNotice", notice: "custom_model_quota_fallback" },
   { code: "turnNotice", notice: "post_reply_authority_changed" },
   { code: "stopTurnFailed" },
   { code: "confirmNotAllowed" },

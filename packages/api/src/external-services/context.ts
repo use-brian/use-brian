@@ -90,19 +90,19 @@ type ExternalServiceRequestAuthenticator = (() => Promise<ExternalServiceContext
   credentialCurrent(expected: ExternalServiceContext): Promise<boolean>
 }
 
-/** Bind one bearer to one request. Only the bearer comparison is reusable. */
-export function createExternalServiceRequestAuthenticator(token: string, serviceId: string,
-  { includeIdentity = false }: { includeIdentity?: boolean } = {}): ExternalServiceRequestAuthenticator {
+/** Bind one bearer to one request and resource family. Only the bearer comparison is reusable. */
+export function serviceCredential(token: string, serviceId: string, mode: 'canonical' | 'membership') {
   const parsed = token.length <= 128 && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(serviceId)
     ? parseOAuthBearerToken(token, 'oat') : null
   if (!parsed || !/^[A-Za-z0-9_-]{43}$/.test(parsed.secret)) {
-    return Object.assign(async () => null, {credentialCurrent: async () => false})
+    return async () => null
   }
   const {id, secret} = parsed
   const store=createDbOAuthAuthorizationStore({audience:'service',serviceId})
   let verifiedHash: string | undefined
-  async function readCredential() {
-    const row=await store.getByIdSystem(id)
+  return async (expectedHash?: string | null) => {
+    const row=await store.getByIdSystem(id, mode)
+    if (expectedHash && expectedHash!==row?.accessTokenHash) return null
     if (!row?.accessTokenHash || row.revokedAt || !row.accessTokenExpiresAt || row.accessTokenExpiresAt.getTime()<=Date.now()) return null
     if (verifiedHash !== row.accessTokenHash) {
       try { if (!await verifySecret(secret,row.accessTokenHash)) return null } catch { return null }
@@ -110,6 +110,24 @@ export function createExternalServiceRequestAuthenticator(token: string, service
     }
     return row
   }
+}
+
+function profile(principal: {name: string | null; avatarUrl: string | null}) {
+  const name = principal.name?.trim()
+  const displayName = name && name.length <= 256 ? name : undefined
+  const avatarUrl = avatarUrlSchema.safeParse(principal.avatarUrl)
+  if (!displayName && !avatarUrl.success) return {}
+  return {identity: {
+    ...(displayName ? {displayName} : {}),
+    ...(avatarUrl.success ? {avatarUrl:avatarUrl.data} : {}),
+  }}
+}
+
+export {profile as serviceProfile}
+
+export function createExternalServiceRequestAuthenticator(token: string, serviceId: string,
+  { includeIdentity = false }: { includeIdentity?: boolean } = {}): ExternalServiceRequestAuthenticator {
+  const readCredential = serviceCredential(token,serviceId,'canonical')
   async function credentialCurrent(expected: ExternalServiceContext) {
     const row = await readCredential()
     return !!row && expected.serviceId === serviceId && row.id === expected.authorizationId
@@ -120,21 +138,12 @@ export function createExternalServiceRequestAuthenticator(token: string, service
     if (!row) return null
     const principal=await loadExternalServicePrincipal(row.workspaceId,row.userId,includeIdentity)
     if (!principal) return null
-    const fresh=await store.getByIdSystem(row.id)
+    const fresh=await readCredential(row.accessTokenHash)
     if (!fresh || fresh.revokedAt || fresh.accessTokenHash!==row.accessTokenHash || !fresh.accessTokenExpiresAt || fresh.accessTokenExpiresAt.getTime()<=Date.now()
       || fresh.userId!==row.userId || fresh.workspaceId!==row.workspaceId || fresh.scope!==row.scope) return null
     const context={version:1 as const,serviceId,authorizationId:row.id,scope:row.scope,...principal.access}
     const result = { ...context, revision: createHash('sha256').update(JSON.stringify(context)).digest('hex') }
-    if (!includeIdentity) return result
-
-    const name = principal.name?.trim()
-    const displayName = name && name.length <= 256 ? name : undefined
-    const avatarUrl = avatarUrlSchema.safeParse(principal.avatarUrl)
-    if (!displayName && !avatarUrl.success) return result
-    return { ...result, identity: {
-      ...(displayName ? { displayName } : {}),
-      ...(avatarUrl.success ? { avatarUrl: avatarUrl.data } : {}),
-    } }
+    return includeIdentity ? {...result,...profile(principal)} : result
   }
   return Object.assign(authenticate, {credentialCurrent})
 }

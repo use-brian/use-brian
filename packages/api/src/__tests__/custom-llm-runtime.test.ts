@@ -7,6 +7,7 @@ import {
   decideImageTurnRoute,
   probeCustomLlmEndpoint,
   probeCustomLlmVision,
+  primaryWorkerRuntime,
   turnHasInlineImage,
 } from '../custom-llm-runtime.js'
 import type { WorkspaceCustomLlmEndpointStore, WorkspaceCustomLlmProfileRuntime } from '../db/workspace-custom-llm-endpoints.js'
@@ -95,7 +96,6 @@ describe('[COMP:api/custom-llm-endpoints] custom endpoint runtime', () => {
       endpointId,
       workspaceId: '00000000-0000-4000-8000-000000000010',
       name: 'Local',
-      endpointName: 'Gateway',
       baseUrl: 'http://model.example/v1',
       apiKey: null,
       modelId: 'llama-local',
@@ -108,7 +108,6 @@ describe('[COMP:api/custom-llm-endpoints] custom endpoint runtime', () => {
     }
     const store = {
       getRuntimeSystem: vi.fn().mockResolvedValue(runtime),
-      getTierRuntimeSystem: vi.fn(),
       getTierRouteSystem: vi.fn(),
     } as unknown as WorkspaceCustomLlmEndpointStore
     const fetchFn = vi.fn().mockResolvedValue(textSse())
@@ -125,7 +124,7 @@ describe('[COMP:api/custom-llm-endpoints] custom endpoint runtime', () => {
       routeKind: 'custom',
     })
     expect(store.getRuntimeSystem).toHaveBeenCalledWith({ workspaceId: runtime.workspaceId, profileId: endpointId })
-    expect(store.getTierRuntimeSystem).not.toHaveBeenCalled()
+    expect(store.getTierRouteSystem).not.toHaveBeenCalled()
 
     if (!resolved) throw new Error('expected a resolved custom provider')
     for await (const _chunk of resolved.provider.stream({
@@ -156,7 +155,6 @@ describe('[COMP:api/custom-llm-endpoints] custom endpoint runtime', () => {
       endpointId: '00000000-0000-4000-8000-000000000001',
       workspaceId: '00000000-0000-4000-8000-000000000010',
       name: 'Max',
-      endpointName: 'Gateway',
       baseUrl: 'http://model.example/v1',
       apiKey: null,
       modelId: 'sol-max',
@@ -169,7 +167,6 @@ describe('[COMP:api/custom-llm-endpoints] custom endpoint runtime', () => {
     }
     const store = {
       getRuntimeSystem: vi.fn().mockResolvedValue(runtime),
-      getTierRuntimeSystem: vi.fn(),
       getTierRouteSystem: vi.fn().mockResolvedValue({
         workspaceId: runtime.workspaceId,
         tier: 'max',
@@ -206,7 +203,6 @@ describe('[COMP:api/custom-llm-endpoints] custom endpoint runtime', () => {
       endpointId: '00000000-0000-4000-8000-000000000099',
       workspaceId,
       name: 'Custom model',
-      endpointName: 'Gateway',
       baseUrl: 'https://model.example/v1',
       apiKey: null,
       modelId: 'custom-model',
@@ -237,13 +233,12 @@ describe('[COMP:api/custom-llm-endpoints] custom endpoint runtime', () => {
     const runtime = {
       id: profileId, endpointId: profileId,
       workspaceId: '00000000-0000-4000-8000-000000000010',
-      name: 'Legacy', endpointName: 'Gateway', baseUrl: 'https://model.example/v1',
+      name: 'Legacy', baseUrl: 'https://model.example/v1',
       apiKey: null, modelId: 'legacy-model', contextWindow: 32768, maxOutputTokens: 4096,
       supportsTools: true, verifiedAt: new Date(), createdAt: new Date(), updatedAt: new Date(),
     }
     const store = {
       getRuntimeSystem: vi.fn().mockResolvedValue(runtime),
-      getTierRuntimeSystem: vi.fn(),
       getTierRouteSystem: vi.fn(),
     } as unknown as WorkspaceCustomLlmEndpointStore
     const fetchFn = vi.fn()
@@ -272,7 +267,7 @@ describe('[COMP:api/custom-llm-endpoints] custom endpoint runtime', () => {
       id: profileId,
       endpointId: profileId,
       workspaceId: '00000000-0000-4000-8000-000000000010',
-      name: 'Pro gateway', endpointName: 'Gateway', baseUrl: 'https://model.example/v1',
+      name: 'Pro gateway', baseUrl: 'https://model.example/v1',
       apiKey: null, modelId: 'pro-model', contextWindow: 100000, maxOutputTokens: 8192,
       supportsTools: true, verifiedAt: new Date(), createdAt: new Date(), updatedAt: new Date(),
     }
@@ -281,7 +276,6 @@ describe('[COMP:api/custom-llm-endpoints] custom endpoint runtime', () => {
       : null)
     const store = {
       getRuntimeSystem: vi.fn().mockResolvedValue(runtime),
-      getTierRuntimeSystem: vi.fn(),
       getTierRouteSystem,
     } as unknown as WorkspaceCustomLlmEndpointStore
 
@@ -309,7 +303,6 @@ describe('[COMP:api/custom-llm-endpoints] custom endpoint runtime', () => {
     }
     const store = {
       getRuntimeSystem: vi.fn(),
-      getTierRuntimeSystem: vi.fn(),
       getTierRouteSystem: vi.fn().mockResolvedValue({
         workspaceId: '00000000-0000-4000-8000-000000000010',
         tier: 'max',
@@ -343,7 +336,6 @@ describe('[COMP:api/custom-llm-endpoints] custom endpoint runtime', () => {
   it('leaves the internal background lane alone when managed routes are disabled', async () => {
     const store = {
       getRuntimeSystem: vi.fn(),
-      getTierRuntimeSystem: vi.fn(),
       getTierRouteSystem: vi.fn().mockResolvedValue({
         workspaceId: '00000000-0000-4000-8000-000000000010',
         tier: 'standard',
@@ -404,7 +396,6 @@ describe('[COMP:api/custom-llm-endpoints] endpoint vision probe', () => {
       endpointId: profileId,
       workspaceId: '00000000-0000-4000-8000-000000000010',
       name: 'Seeing',
-      endpointName: 'Gateway',
       baseUrl: 'http://model.example/v1',
       apiKey: null,
       modelId: 'vision-local',
@@ -418,7 +409,6 @@ describe('[COMP:api/custom-llm-endpoints] endpoint vision probe', () => {
     }
     const store = {
       getRuntimeSystem: vi.fn().mockResolvedValue(runtime),
-      getTierRuntimeSystem: vi.fn(),
       getTierRouteSystem: vi.fn(),
     } as unknown as WorkspaceCustomLlmEndpointStore
     const fetchFn = vi.fn().mockResolvedValue(textSse())
@@ -455,7 +445,6 @@ describe('[COMP:api/custom-llm-endpoints] attached PDFs on a custom route', () =
     endpointId: profileId,
     workspaceId: '00000000-0000-4000-8000-000000000040',
     name: 'Text only',
-    endpointName: 'Gateway',
     baseUrl: 'http://model.example/v1',
     apiKey: null,
     modelId: 'text-local',
@@ -482,7 +471,6 @@ describe('[COMP:api/custom-llm-endpoints] attached PDFs on a custom route', () =
   async function sentMessages(options: Parameters<typeof createWorkspaceCustomLlmResolver>[1]) {
     const store = {
       getRuntimeSystem: vi.fn().mockResolvedValue(runtime),
-      getTierRuntimeSystem: vi.fn(),
       getTierRouteSystem: vi.fn(),
     } as unknown as WorkspaceCustomLlmEndpointStore
     const fetchFn = vi.fn().mockResolvedValue(textSse())
@@ -568,7 +556,7 @@ describe('[COMP:api/custom-llm-endpoints] image turn routing policy', () => {
   })
 })
 
-// ── Endpoint failure fallback (migration 491) ──────────────────
+// ── Model profile fallback (migration 8411) ────────────────────
 // byo-llm-key.md -> "Endpoint failure fallback". The wrapper's own behavior is
 // covered by [COMP:providers/endpoint-fallback]; what matters here is the
 // WIRING: that the opt-in actually gates it, that the state object the turn
@@ -582,7 +570,6 @@ function fallbackRuntime(overrides: Partial<WorkspaceCustomLlmProfileRuntime> = 
     endpointId,
     workspaceId: '00000000-0000-4000-8000-000000000030',
     name: 'Max',
-    endpointName: 'hosted-gateway',
     baseUrl: 'https://model.example/v1',
     apiKey: null,
     modelId: 'sol-high',
@@ -590,7 +577,6 @@ function fallbackRuntime(overrides: Partial<WorkspaceCustomLlmProfileRuntime> = 
     maxOutputTokens: 4096,
     supportsTools: true,
     supportsVision: false,
-    fallbackToDefaultOnFailure: false,
     verifiedAt: new Date(),
     createdAt: new Date(),
     updatedAt: new Date(),
@@ -701,7 +687,7 @@ describe('[COMP:api/custom-llm-endpoints] personal Coding Plan', () => {
     expect(fetchFn).toHaveBeenCalledTimes(3)
   })
 
-  it('never falls back on subscription quota or leaks reflected errors in HTTP/SSE diagnostics', async () => {
+  it('retains only the fixed allocation signal and never switches without consent', async () => {
     const { fetchFn, plan } = setup()
     const error = { message: `week allocated quota exceeded ${key}`, code: key }
     fetchFn.mockResolvedValueOnce(Response.json({ error }, { status: 429 }))
@@ -711,12 +697,12 @@ describe('[COMP:api/custom-llm-endpoints] personal Coding Plan', () => {
     const logError = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       const model = (await plan.resolve(owner))!
-      for (const [reason, cause] of [['HTTP 429', undefined], ['error', 'redacted']] as const) {
+      for (const reason of ['HTTP 429', 'error']) {
         const failure = await drain(model.stream(request)).catch((err: Error) => err)
         expect(failure).toBeInstanceOf(Error)
         expect(String(failure)).toContain(reason)
         expect(String(failure)).not.toContain(key)
-        expect((failure as Error).cause).toBe(cause)
+        expect((failure as Error).cause).toBe('week allocated quota exceeded')
       }
       expect(await drain(model.stream(request))).toContain('text_delta')
       expect(logError).toHaveBeenCalledTimes(2)
@@ -752,15 +738,16 @@ describe('[COMP:api/custom-llm-endpoints] subscription credential boundaries', (
 
 describe('[COMP:api/custom-llm-endpoints] subscription quota fallback', () => {
   const paidId = '00000000-0000-4000-8000-000000000032'
-  const primary = fallbackRuntime({ apiKey: 'plan', quotaFallbackProfileId: paidId })
+  const primary = fallbackRuntime({ apiKey: 'plan' })
+  const readFallback = async () => ({ fallbackProfileId: paidId, useDeployment: false })
   const paid = fallbackRuntime({ id: paidId, endpointId: paidId, baseUrl: 'https://paid.example/v1',
-    apiKey: 'metered', maxOutputTokens: 1024, quotaFallbackProfileId: primary.id })
+    apiKey: 'metered', maxOutputTokens: 1024, modelId: 'different-model' })
   const request: ProviderRequest = { model: 'gemini-pro', systemPrompt: '', messages: [{ role: 'user', content: 'hi' }] }
   async function setup(fetchFn: typeof fetch, allowFailureFallback = true, backup = paid) {
     const store = {
       getRuntimeSystem: vi.fn().mockResolvedValueOnce(primary).mockResolvedValueOnce(backup),
     } as unknown as WorkspaceCustomLlmEndpointStore
-    const resolved = await createWorkspaceCustomLlmResolver(store, { fetchFn })({
+    const resolved = await createWorkspaceCustomLlmResolver(store, { fetchFn, readFallback })({
       workspaceId: primary.workspaceId, requestedModel: customLlmAlias(primary.id), allowFailureFallback,
     })
     if (!resolved) throw new Error('missing profile')
@@ -783,7 +770,8 @@ describe('[COMP:api/custom-llm-endpoints] subscription quota fallback', () => {
     ])
     expect(JSON.parse(fetchFn.mock.calls[1]![1].body).max_tokens).toBe(1024)
     expect(route.providerKeySource).toBe('user')
-    expect(route.fallback).toMatchObject({ used: false, quotaProfileId: paidId })
+    expect(route.fallback).toMatchObject({ serving: 'primary', customProfileId: paidId })
+    expect(JSON.parse(fetchFn.mock.calls[1]![1].body).model).toBe('different-model')
   })
 
   it.each(['http', 'stream'])('preserves authorized workspace quota fallback with redacted %s failures', async kind => {
@@ -794,11 +782,11 @@ describe('[COMP:api/custom-llm-endpoints] subscription quota fallback', () => {
       : new Response(`data: ${JSON.stringify({ error })}\n\n`)).mockResolvedValueOnce(textSse())
     const logger = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
-      const route = await createWorkspaceCustomLlmResolver(store as unknown as WorkspaceCustomLlmEndpointStore, { fetchFn })({
+      const route = await createWorkspaceCustomLlmResolver(store as unknown as WorkspaceCustomLlmEndpointStore, { fetchFn, readFallback })({
         workspaceId: primary.workspaceId, requestedModel: customLlmAlias(primary.id), allowFailureFallback: true,
       })
       await drain(route!.provider.stream(request))
-      expect(route!.fallback.quotaProfileId).toBe(paidId)
+      expect(route!.fallback.customProfileId).toBe(paidId)
       expect(fetchFn.mock.calls[0]![1]?.redirect).toBe('error')
       expect(new Headers(fetchFn.mock.calls[1]![1]?.headers).get('authorization')).toBe('Bearer metered')
       expect(JSON.stringify(logger.mock.calls)).not.toContain(key)
@@ -808,7 +796,7 @@ describe('[COMP:api/custom-llm-endpoints] subscription quota fallback', () => {
   it('keeps the primary usable if backup credentials cannot be read', async () => {
     const fetchFn = vi.fn().mockResolvedValueOnce(textSse())
     const store = { getRuntimeSystem: vi.fn().mockResolvedValueOnce(primary).mockRejectedValueOnce(new Error('key unavailable')) }
-    const route = await createWorkspaceCustomLlmResolver(store as unknown as WorkspaceCustomLlmEndpointStore, { fetchFn })({
+    const route = await createWorkspaceCustomLlmResolver(store as unknown as WorkspaceCustomLlmEndpointStore, { fetchFn, readFallback })({
       workspaceId: primary.workspaceId, requestedModel: customLlmAlias(primary.id), allowFailureFallback: true,
     })
     await drain(route!.provider.stream(request))
@@ -829,109 +817,75 @@ describe('[COMP:api/custom-llm-endpoints] subscription quota fallback', () => {
     ])
   })
 
-  it.each(['usage', 'concurrency', 'unknown'])('does not bill for %s throttling', async period => {
-    const fetchFn = vi.fn().mockResolvedValueOnce(quota(period))
+  it.each(['usage', 'concurrency', 'unknown'])('uses an authorized backup for a final HTTP 429 (%s)', async period => {
+    const fetchFn = vi.fn().mockResolvedValueOnce(quota(period)).mockResolvedValueOnce(textSse())
     const route = await setup(fetchFn)
-    await expect(drain(route.provider.stream(request))).rejects.toThrow('HTTP 429')
-    expect(fetchFn).toHaveBeenCalledTimes(1)
+    await drain(route.provider.stream(request))
+    expect(fetchFn).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([tokenPlanBaseUrl, 'https://gateway.example/v1'])('uses the verified backup credential at %s regardless of prefix', async baseUrl => {
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(quota('hour')).mockResolvedValueOnce(textSse())
+    const route = await setup(fetchFn, true, { ...paid, baseUrl, apiKey: 'sk-sp-backup' })
+    await drain(route.provider.stream(request))
+    expect(route.fallback.customProfileId).toBe(paidId)
+    const [url, init] = fetchFn.mock.calls[1]!
+    expect(url).toBe(`${baseUrl}/chat/completions`)
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer sk-sp-backup')
+    expect(init?.redirect).toBe('error')
   })
 
   it('does not use an incompatible target, run in background, or chain a failed backup', async () => {
     for (const [enabled, backup, calls] of [
-      [true, { ...paid, modelId: 'other' }, 1],
-      [true, { ...paid, apiKey: 'sk-sp-fictional' }, 2],
+      [true, { ...paid, workspaceId: 'another' }, 1],
+      [true, { ...paid, supportsTools: false }, 1],
       [true, { ...paid, baseUrl: codingPlanBaseUrl, apiKey: 'sk-sp-other' }, 2],
-      [true, { ...paid, apiKey: ' plan ' }, 1],
-      [true, { ...paid, apiKey: null }, 1],
+      [true, { ...paid, apiKey: null }, 2],
       [false, paid, 1], [true, paid, 2],
     ] as const) {
       const fetchFn = vi.fn().mockImplementation(() => quota('hour'))
       const route = await setup(fetchFn, enabled, backup)
       await expect(drain(route.provider.stream(request))).rejects.toThrow('HTTP 429')
       expect(fetchFn).toHaveBeenCalledTimes(calls)
-      expect(route.fallback.quotaProfileId).toBeUndefined()
+      expect(route.fallback.customProfileId).toBeUndefined()
     }
   })
 })
 
-describe('[COMP:api/custom-llm-endpoints] endpoint failure fallback', () => {
-  it('fails the turn when the connection has not opted in', async () => {
+describe('[COMP:api/custom-llm-endpoints] deployment fallback', () => {
+  it.each(['no consent', 'background', 'no deployment'])('does not switch on an eligible failure: %s', async mode => {
     const runtime = fallbackRuntime()
-    const store = {
-      getRuntimeSystem: vi.fn().mockResolvedValue(runtime),
-      getTierRuntimeSystem: vi.fn(),
-      getTierRouteSystem: vi.fn(),
-    } as unknown as WorkspaceCustomLlmEndpointStore
+    const store = { getRuntimeSystem: vi.fn().mockResolvedValue(runtime) } as unknown as WorkspaceCustomLlmEndpointStore
     const managedProvider = platformProvider('platform answer')
     const managedSpy = vi.spyOn(managedProvider, 'stream')
-    const fetchFn = vi.fn().mockResolvedValue(new Response('tunnel down', { status: 530 }))
-
-    const resolved = await createWorkspaceCustomLlmResolver(store, { fetchFn, managedProvider })({
-      workspaceId: runtime.workspaceId,
-      requestedModel: customLlmAlias(runtime.id),
-      allowFailureFallback: true,
-    })
+    const readFallback = vi.fn(async () => mode === 'no consent' ? undefined : { useDeployment: true, fallbackProfileId: null })
+    const resolved = await createWorkspaceCustomLlmResolver(store, {
+      fetchFn: async () => new Response('unavailable', { status: 503 }), managedProvider, readFallback,
+      resolveDeployment: mode === 'no deployment' ? undefined : () => managedProvider,
+    })({ workspaceId: runtime.workspaceId, requestedModel: customLlmAlias(runtime.id), allowFailureFallback: mode !== 'background' })
     if (!resolved) throw new Error('expected a resolved custom provider')
-
-    expect(resolved.fallback.enabled).toBe(false)
-    await expect(drain(resolved.provider.stream({
-      model: 'gemini-max',
-      systemPrompt: '',
-      messages: [{ role: 'user', content: 'hi' }],
-    }))).rejects.toThrow('HTTP 530')
+    expect(readFallback).toHaveBeenCalledTimes(mode === 'background' ? 0 : 1)
+    await expect(drain(resolved.provider.stream({ model: 'gemini-max', systemPrompt: '', messages: [{ role: 'user', content: 'hi' }] })))
+      .rejects.toThrow('HTTP 503')
     expect(managedSpy).not.toHaveBeenCalled()
-    expect(resolved.fallback.used).toBe(false)
+    expect(resolved.fallback).toEqual({})
     expect(resolved.providerKeySource).toBe('user')
   })
 
-  it('stays off for a lane that did not claim it, even with the connection opted in', async () => {
-    // Fail-closed: a lane inherits the fallback only by asking, because the
-    // fallback is only permissible where the reader can be TOLD it happened.
-    // Background classifiers, consolidation and auto-titles have no reader.
-    const runtime = fallbackRuntime({ fallbackToDefaultOnFailure: true })
-    const store = {
-      getRuntimeSystem: vi.fn().mockResolvedValue(runtime),
-      getTierRuntimeSystem: vi.fn(),
-      getTierRouteSystem: vi.fn(),
-    } as unknown as WorkspaceCustomLlmEndpointStore
-    const managedProvider = platformProvider('platform answer')
-    const managedSpy = vi.spyOn(managedProvider, 'stream')
-    const fetchFn = vi.fn().mockResolvedValue(new Response('tunnel down', { status: 530 }))
-
-    const resolved = await createWorkspaceCustomLlmResolver(store, { fetchFn, managedProvider })({
-      workspaceId: runtime.workspaceId,
-      requestedModel: customLlmAlias(runtime.id),
-    })
-    if (!resolved) throw new Error('expected a resolved custom provider')
-
-    expect(resolved.fallback.enabled).toBe(false)
-    await expect(drain(resolved.provider.stream({
-      model: 'gemini-max',
-      systemPrompt: '',
-      messages: [{ role: 'user', content: 'hi' }],
-    }))).rejects.toThrow('HTTP 530')
-    expect(managedSpy).not.toHaveBeenCalled()
-  })
-
   it('serves the turn on the platform model once the admin opts in, and records it', async () => {
-    const runtime = fallbackRuntime({ fallbackToDefaultOnFailure: true })
-    const store = {
-      getRuntimeSystem: vi.fn().mockResolvedValue(runtime),
-      getTierRuntimeSystem: vi.fn(),
-      getTierRouteSystem: vi.fn(),
-    } as unknown as WorkspaceCustomLlmEndpointStore
+    const runtime = fallbackRuntime()
+    const store = { getRuntimeSystem: vi.fn().mockResolvedValue(runtime) } as unknown as WorkspaceCustomLlmEndpointStore
     const managedProvider = platformProvider('platform answer')
     const managedSpy = vi.spyOn(managedProvider, 'stream')
-    const fetchFn = vi.fn().mockResolvedValue(new Response('tunnel down', { status: 530 }))
-
-    const resolved = await createWorkspaceCustomLlmResolver(store, { fetchFn, managedProvider })({
+    const fetchFn = vi.fn().mockResolvedValue(new Response('unavailable', { status: 503 }))
+    const resolved = await createWorkspaceCustomLlmResolver(store, { fetchFn, managedProvider,
+      readFallback: async () => ({ useDeployment: true, fallbackProfileId: null }), resolveDeployment: () => managedProvider })({
       workspaceId: runtime.workspaceId,
       requestedModel: customLlmAlias(runtime.id),
       allowFailureFallback: true,
     })
     if (!resolved) throw new Error('expected a resolved custom provider')
 
-    expect(resolved.fallback.enabled).toBe(true)
     expect(resolved.providerKeySource).toBe('user')
     const seen = await drain(resolved.provider.stream({
       model: 'gemini-max',
@@ -943,35 +897,13 @@ describe('[COMP:api/custom-llm-endpoints] endpoint failure fallback', () => {
     // The resolved Brian serving alias travels through untouched, so the
     // platform side routes the tier it would have served anyway.
     expect(managedSpy.mock.calls[0]?.[0]?.model).toBe('gemini-max')
-    // What the turn owner reads to announce, log, and bill the turn.
-    expect(resolved.fallback).toMatchObject({ used: true, reason: 'http_status', status: 530, endpointName: 'hosted-gateway' })
-    // Derived, so every one of the ~20 usage-recording sites that reads this
-    // field at record time bills the fallback turn as platform capacity. Left
-    // at 'user' it would be free platform serving.
+    expect(resolved.fallback).toMatchObject({ serving: 'deployment', deployment: { reason: 'http_status', status: 503 } })
     expect(resolved.providerKeySource).toBe('platform')
-  })
-
-  it('stays off when no platform provider is configured to fall back to', async () => {
-    const runtime = fallbackRuntime({ fallbackToDefaultOnFailure: true })
-    const store = {
-      getRuntimeSystem: vi.fn().mockResolvedValue(runtime),
-      getTierRuntimeSystem: vi.fn(),
-      getTierRouteSystem: vi.fn(),
-    } as unknown as WorkspaceCustomLlmEndpointStore
-    const fetchFn = vi.fn().mockResolvedValue(new Response('tunnel down', { status: 530 }))
-
-    const resolved = await createWorkspaceCustomLlmResolver(store, { fetchFn })({
-      workspaceId: runtime.workspaceId,
-      requestedModel: customLlmAlias(runtime.id),
-      allowFailureFallback: true,
-    })
-    if (!resolved) throw new Error('expected a resolved custom provider')
-
-    expect(resolved.fallback.enabled).toBe(false)
-    await expect(drain(resolved.provider.stream({
-      model: 'gemini-max',
-      systemPrompt: '',
-      messages: [{ role: 'user', content: 'hi' }],
-    }))).rejects.toThrow('HTTP 530')
+    const worker = primaryWorkerRuntime(resolved)!
+    expect(worker.providerKeySource).toBe('user')
+    expect(worker.provider).not.toBe(resolved.provider)
+    fetchFn.mockResolvedValueOnce(new Response('unavailable', { status: 503 }))
+    await expect(drain(worker.provider.stream({ model: worker.model, systemPrompt: '', messages: [] }))).rejects.toThrow('HTTP 503')
+    expect(managedSpy).toHaveBeenCalledTimes(1)
   })
 })

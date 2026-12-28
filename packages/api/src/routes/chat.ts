@@ -2,7 +2,7 @@ import { listSessionChatAssistants, sharedRoomRecordCap } from '../workspace-acc
 import { admitCurrentAuthoredInput, readAttendedSessionHistory } from './attended-session-context.js'
 import { unavailableConnectorCapabilities, type RouteCapabilityParams, type TurnCapabilityRequest } from '../turn/capabilities.js'
 import { assertInitialReadEvidenceCurrent } from '../turn/initial-read-authority.js'
-import { readsNativePdf, type DiscoveredTurnFrame } from '../turn/prepare.js'
+import { logProfileFallbacks, readsNativePdf, type DiscoveredTurnFrame } from '../turn/prepare.js'
 import { routeAttendedTurn, type AttendedTurnRoute } from './attended-turn-routing.js'
 import {bindPrivateResponderTranscript,privateTranscriptText,resumePrivateLegacySession,PRIVATE_TRANSCRIPT_INSTRUCTION} from '../db/private-transcript.js'
 import { attachWorkspaceFiles } from '../files/workspace-attachments.js'
@@ -196,13 +196,11 @@ import type { ConnectorStore } from '../db/connector-store.js'
 import { sanitizeDeliveryText, getToolDisplayName, stripFollowUps, stripCommentThreadReplyTag, resolveCharter, renderCharterBlock, charterMission, recordingIdFromAnchorKey } from '@use-brian/shared'
 import { loadDecisionPlaybookContext } from '../decision-learning/playbook-context.js'
 import {
-  CUSTOM_MODEL_ENDPOINT_FALLBACK_NOTICE,
-  CUSTOM_MODEL_QUOTA_FALLBACK_NOTICE,
   CUSTOM_MODEL_IMAGE_FALLBACK_NOTICE,
   CUSTOM_MODEL_IMAGE_REJECTION,
   sourceProtocolErrorText,
 } from './_channel-error-text.js'
-import { decideImageTurnRoute, turnHasInlineImage } from '../custom-llm-runtime.js'
+import { primaryWorkerRuntime, turnHasInlineImage } from '../custom-llm-runtime.js'
 import { resolveUser, buildBrowserEscalationPrompt, buildUnavailableCapabilitiesPrompt, injectSkills, isSkillOfferable, checkUsageBudget, type CreditBudgetGate } from './route-helpers.js'
 import { createDocRunClient } from '../doc/run-presence-client.js'
 import type { AssistantRunChannel } from '@use-brian/doc-model'
@@ -538,6 +536,7 @@ type WebChatOptions = {
   buildWorkspaceProvider?: (apiKey: string) => LLMProvider
   /** OSS workspace custom endpoint resolver. Main-response turns only. */
   resolveWorkspaceCustomLlm?: import('../custom-llm-runtime.js').WorkspaceCustomLlmResolver
+  resolveProfileFallback?: ReturnType<typeof import('../custom-llm-runtime.js').createProfileFallbackResolver>
   resolveCodingPlan?: import('../qwen-coding-plan.js').CodingPlan['resolve']
   resolveTokenPlan?: import('../qwen-coding-plan.js').CodingPlan['resolve']
   systemPrompt: string
@@ -3947,6 +3946,7 @@ export function createNativeChatRuntime({ resolveCodingPlan, resolveTokenPlan, .
         assertCurrent: permissionContext ? () => authority.assertCurrent() : assertDeliveryAudience },
         { provider: options.provider, configuredProviders: turnOptions.configuredProviders,
           resolveWorkspaceCustomLlm: turnOptions.resolveWorkspaceCustomLlm?.bind(turnOptions) ?? null,
+          resolveProfileFallback: options.resolveProfileFallback, disableChatFallback: !!programmatic,
           resolveCodingPlan: requestedModel === QWEN_CODING_PLAN.selector ? resolveCodingPlan : undefined,
           resolveTokenPlan: requestedModel === ALIYUN_TOKEN_PLAN.selector ? resolveTokenPlan : undefined,
           resolveLegacyByoKey: resolveOriginalLegacyKey,
@@ -3962,9 +3962,6 @@ export function createNativeChatRuntime({ resolveCodingPlan, resolveTokenPlan, .
       }
       let background: ReturnType<typeof loadBackground> | undefined
       const getBackground = () => background ??= loadBackground()
-      let usedByoKey = false
-      let usedLegacyByoKey = false
-      let customLlmRuntime: import('../custom-llm-runtime.js').ResolvedWorkspaceCustomLlm | null = null
 
       // Do not let a second presentation join an attended subscription turn.
       const turnInbox = codingPlan ? undefined : ownedTurn.openInput()
@@ -4707,9 +4704,7 @@ export function createNativeChatRuntime({ resolveCodingPlan, resolveTokenPlan, .
       if (preparedModel.refusal === 'custom_model_unavailable') throw new ChatTurnRefusal(
         'custom_model_unavailable', 'This custom model endpoint is unavailable in this workspace.')
       if (preparedModel.imageRoute === 'refuse') throw customModelMediaRefusal(Boolean(requestedModel?.startsWith('custom:')))
-      customLlmRuntime = preparedModel.customLlm
-      usedByoKey = preparedModel.providerKeySource === 'user'
-      usedLegacyByoKey = preparedModel.usedLegacyByoKey
+      const customLlmRuntime = preparedModel.customLlm
       if (preparedModel.imageRoute === 'fall_back_to_builtin') {
         sendEvent('notice', { code: 'custom_model_image_fallback', message: CUSTOM_MODEL_IMAGE_FALLBACK_NOTICE })
         options.analytics?.logEvent({ userId: user.id, assistantId: assistant.id, sessionId: session.id,
@@ -5772,7 +5767,7 @@ export function createNativeChatRuntime({ resolveCodingPlan, resolveTokenPlan, .
               return { content: null, evidence: {} }
             }
             return value
-          }, { content: null, evidence: {} }, value => value.evidence.sources?.map(scopeSource => ({ scopeSource })) ?? [], value => !!value.content),
+          }, { content: null, evidence: {} }, value => (value.evidence as ScopeEvidence).sources?.map(scopeSource => ({ scopeSource })) ?? [], value => !!value.content),
           optionalContext(async candidate => {
             const auxiliary = await auxiliaryPrompt
             return auxiliary?.identity ?? options.memoryStore.getIdentity(viewerCtx,candidate)
@@ -7732,7 +7727,7 @@ export function createNativeChatRuntime({ resolveCodingPlan, resolveTokenPlan, .
                 await recordOverheadUsage({usageStore:options.usageStore,userId:user.id,assistantId:assistant.id,sessionId:session.id,
                   userMessageId:storedUserMsg.id,model:result.model,usage:result.usage,source:'overhead:classifier',triggerKey:'chat_tool_selection',
                   ...(result.usedRequestedLlm?{modelTier:customLlmRuntime?.modelTier??logicalTier,
-                    providerKeySource:customLlmRuntime?.providerKeySource??(usedLegacyByoKey?'user' as const:'platform' as const)}:{})})
+                    providerKeySource:preparedModel.providerKeySource}:{})})
                 console.info('[chat] routine planning',{path:result.path,selected:result.plan!==null,durationMs:result.durationMs,...(result.scopeCounts?{scopeCounts:result.scopeCounts}:{}),...(result.inputCounts?{inputCounts:result.inputCounts}:{})})
               },
             } : undefined,
@@ -7844,7 +7839,6 @@ export function createNativeChatRuntime({ resolveCodingPlan, resolveTokenPlan, .
         let completedForMetering=false
         const reportUsageError = options.analytics?.logEvent.bind(options.analytics)
         const originalUsageIdentity = { userId: user.id, assistantId: assistant.id, sessionId: session.id }
-        const turnUsedByoKey = usedByoKey && (!customLlmRuntime || customLlmRuntime.providerKeySource === 'user')
         const originalMetered = meteredTurn ? { ...meteredTurn } : null
         const originalWorkspaceId = assistant.workspaceId
         const originalUserMessageId = storedUserMsg.id
@@ -7854,7 +7848,7 @@ export function createNativeChatRuntime({ resolveCodingPlan, resolveTokenPlan, .
             ...turnUsageIdentity(turnBilling), assistantId: assistant.id, sessionId: session.id,
             modelTier: logicalTier, source: userPlan === 'free' ? 'free' : 'included',
             userMessageId: storedUserMsg.id, triggerKey: 'main_response',
-            providerKeySource: turnUsedByoKey ? 'user' : 'platform',
+            providerKeySource: preparedModel.providerKeySource,
           },
           costPolicy: 'calculate', recordUsage: options.usageStore.recordUsage.bind(options.usageStore),
           onError: error => {
@@ -7902,16 +7896,7 @@ export function createNativeChatRuntime({ resolveCodingPlan, resolveTokenPlan, .
             ...(classifySession(session).anchor.kind === 'doc_thread' && !permissionContext
               ? { admitModelInput: assertLegacyDeliveryAudience } : {}),
             ...executionToolContext(executionContext, { appId: 'Use Brian' }),
-            workerRuntime: customLlmRuntime
-              ? {
-                  provider: customLlmRuntime.provider,
-                  model: customLlmRuntime.selector,
-                  modelTier: customLlmRuntime.modelTier,
-                  providerKeySource: customLlmRuntime.providerKeySource,
-                  inputTokenLimit: customLlmRuntime.inputTokenLimit,
-                  maxTokens: customLlmRuntime.maxTokens,
-                }
-              : undefined,
+            workerRuntime: primaryWorkerRuntime(customLlmRuntime),
             userTimezone: user.timezone ?? undefined,
             docViewId:
               typeof requestedDocViewId === 'string' && requestedDocViewId
@@ -8739,56 +8724,11 @@ export function createNativeChatRuntime({ resolveCodingPlan, resolveTokenPlan, .
           }
           if (event.type === 'turn_complete') {
             completedForMetering=true
-            // Track cost (fires once — terminal event).
-            // Use totalUsage (accumulated across ALL query-loop turns) rather
-            // than response.usage (last turn only) so intermediate tool-use
-            // turns are included in cost tracking.
-            // Announced, never silent (byo-llm-key.md -> "Endpoint failure
-            // fallback"). Web has a real `notice` lane, so unlike the channel
-            // pipeline this does not have to ride inside the reply text.
-            if (customLlmRuntime?.fallback.quotaProfileId) {
-              sendEvent('notice', { code: 'custom_model_quota_fallback', message: CUSTOM_MODEL_QUOTA_FALLBACK_NOTICE })
-              options.analytics?.logEvent({
-                userId: user.id, assistantId: assistant.id, sessionId: session.id,
-                eventName: 'custom_llm_quota_fallback', channelType: 'web',
-                metadata: { endpoint_profile: sanitize(customLlmRuntime.selector),
-                  fallback_profile: sanitize(customLlmRuntime.fallback.quotaProfileId) },
-              })
-            }
-            if (customLlmRuntime?.fallback.used) {
-              sendEvent('notice', {
-                code: 'custom_model_endpoint_fallback',
-                message: CUSTOM_MODEL_ENDPOINT_FALLBACK_NOTICE,
-              })
-              options.analytics?.logEvent({
-                userId: user.id, assistantId: assistant.id, sessionId: session.id,
-                eventName: 'custom_llm_endpoint_fallback', channelType: 'web',
-                metadata: {
-                  reason: sanitize(customLlmRuntime.fallback.reason ?? 'unknown'),
-                  status: customLlmRuntime.fallback.status ?? 0,
-                  endpoint_profile: sanitize(customLlmRuntime.selector),
-                  served_model: sanitize(event.response.model),
-                  model_tier: sanitize(logicalTier),
-                },
-              })
-            }
+            logProfileFallbacks(options.analytics, { ...originalUsageIdentity, channelType: 'web' }, preparedModel)
             const usage = event.totalUsage
             if (options.usageStore && usage) {
-              // BYO billing branch: when the turn was served by the workspace's
-              // own Gemini key, the LLM/message cost is the workspace's own spend
-              // with Google, not ours — charge it 0. `providerKeySource` records
-              // which key drove the turn for downstream attribution. This only
-              // covers the main_response (LLM) charge; MCP tool calls and
-              // memory/brain ops bill exactly as before (untouched).
-              // `usedByoKey` was decided BEFORE the turn ran. A custom
-              // endpoint that then failed had its turn served on platform
-              // capacity, and the resolved runtime's derived
-              // `providerKeySource` already says so - so re-read it here
-              // instead of trusting the pre-turn snapshot, or the turn is
-              // free platform serving.
-              const turnUsedByoKey = usedByoKey
-                && (!customLlmRuntime || customLlmRuntime.providerKeySource === 'user')
-              const cost = turnUsedByoKey
+              // Terminal telemetry only. The turn owner settles each provider's spend.
+              const cost = preparedModel.providerKeySource === 'user'
                 ? 0
                 : calculateCost(event.response.model, usage)
 

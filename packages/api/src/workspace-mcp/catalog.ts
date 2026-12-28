@@ -12,6 +12,7 @@ import type { ConfirmationResolver } from '@use-brian/agent-runtime/mcp/types.js
 import { filterToolsByCapabilities } from '@use-brian/agent-runtime/tools/capability-gate.js'
 import type { Tool, ToolContext, ToolResult } from '@use-brian/agent-runtime/tools/types.js'
 import type { BrainTool } from '../brain-mcp/tools.js'
+import { connectedWorkspaceAlias } from '../brain-mcp/connected-workspace.js'
 import { runWithAgentAccess } from '../db/client.js'
 import { createWorkspaceDiscoveryTools, describeWorkspaceOperation, workspaceDiscoveryNames } from './discovery.js'
 
@@ -65,9 +66,9 @@ export async function workspaceMcpCatalogForRequest(
  */
 export async function buildWorkspaceMcpCatalog(resolveAdmission: ResolveAdmission, includeDiscovery = true): Promise<BrainTool[]> {
   const admission = await resolveAdmission('discovery')
-  const authority = admission.context.executionContext?.security.authority
-  if (!authority) throw new Error('Workspace MCP requires canonical execution authority.')
-  await authority.assertCurrent()
+  const execution = admission.context.executionContext
+  if (!execution?.security.authority) throw new Error('Workspace MCP requires canonical execution authority.')
+  await execution.security.authority.assertCurrent()
   const tools = admittedTools(admission)
   if ([...tools.keys()].some(name => (workspaceDiscoveryNames as readonly string[]).includes(name))) throw new Error('Reserved workspace discovery operation')
   const catalog = [...tools.values()].map<BrainTool>(tool => {
@@ -102,6 +103,12 @@ export async function buildWorkspaceMcpCatalog(resolveAdmission: ResolveAdmissio
       },
     }
   })
+  const { identity, lifecycle } = execution
+  if (admission.executeOperation && lifecycle.channelType === 'programmatic'
+    && identity.kind === 'programmatic' && identity.principal.kind === 'oauth_token') {
+    const inspect = catalog.find(tool => tool.name === 'getWorkspaceContext')
+    if (inspect) catalog.push(connectedWorkspaceAlias(inspect))
+  }
   return includeDiscovery && admission.executeOperation
     ? [...catalog, ...createWorkspaceDiscoveryTools(() => buildWorkspaceMcpCatalog(resolveAdmission, false))] : catalog
 }

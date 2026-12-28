@@ -64,7 +64,7 @@ export type OAuthRoutesOptions = {
   applicationConsent?: {
     applicationId: string
     audience?: 'application' | 'service'
-    authorize(clientId: string, redirectUri: string): Promise<{ revision: string } | null>
+    authorize(clientId: string, redirectUri: string, scope: OAuthScope): Promise<{ revision: string } | null>
     choices(userId: string, request: OAuthConsentRequest): Promise<{ workspaces: Array<{ id: string; name: string; iconUrl: string | null; iconSeed: number }>; application: unknown } | null>
     issue(params: { userId: string; workspaceId: string; request: OAuthConsentRequest; review: string; scope: OAuthScope }): Promise<{ codePlaintext: string } | { error: 'application_not_qualified' } | null>
   }
@@ -239,7 +239,7 @@ export function oauthRoutes(opts: OAuthRoutesOptions): Router {
       return
     }
     const scope: OAuthScope = scopeRaw === 'read' ? 'read' : 'read_write'
-    const application = opts.applicationConsent ? await opts.applicationConsent.authorize(clientId, redirectUri) : null
+    const application = opts.applicationConsent ? await opts.applicationConsent.authorize(clientId, redirectUri, scope) : null
     if (opts.applicationConsent && !application) { res.status(400).json({ error: 'invalid_client' }); return }
 
     const consentReq: OAuthConsentRequest = {
@@ -504,9 +504,16 @@ export function oauthRoutes(opts: OAuthRoutesOptions): Router {
         res.status(400).json({ error: 'invalid_grant' })
         return
       }
+      // Only registered external services can opt into lost-response recovery.
+      const attempt: unknown = opts.applicationConsent?.audience === 'service' ? req.body.refresh_attempt : undefined
+      if (attempt !== undefined && (typeof attempt !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(attempt))) {
+        res.status(400).json({ error: 'invalid_request' })
+        return
+      }
       const result = await opts.authorizationStore.rotateOnRefresh({
         refreshId: refreshParts.id,
         refreshSecret: refreshParts.secret,
+        ...(typeof attempt === 'string' ? { recovery: { attempt, signingSecret: opts.signingSecret } } : {}),
         clientId: parsed.data.client_id,
       })
       if (!result) {

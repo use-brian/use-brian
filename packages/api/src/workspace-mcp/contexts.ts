@@ -22,7 +22,7 @@ export function workspaceMcpContextBinding(context: ToolContext) {
   const suffix = channel?.startsWith(`${prefix}:`) ? channel.slice(prefix.length + 1) : undefined
   if (suffix && !z.string().uuid().safeParse(suffix).success) throw new Error('workspace_mcp_context_unavailable')
   return { column: identity.principal.kind === 'brain_key' ? 'brain_key_id' : identity.principal.kind === 'oauth_token' ? 'oauth_authorization_id' : 'api_key_id',
-    id: identity.principal.credentialId, selectionId: suffix ?? DEFAULT_WORKSPACE_MCP_SELECTION }
+    kind: identity.principal.kind, id: identity.principal.credentialId, selectionId: suffix ?? DEFAULT_WORKSPACE_MCP_SELECTION }
 }
 export type WorkspaceContextSelection = { selection_id: string; context_group_id: string | null; context_project_id: string | null; invalidated: boolean }
 export async function readWorkspaceMcpSelection(context: ToolContext, handle: unknown) {
@@ -67,11 +67,17 @@ export function createWorkspaceMcpContextTools(consentFor: (context: ToolContext
       return { data: { contextId: id, groupId, projectId } }
     },
   })
-  const inspect = buildTool({ name: 'getWorkspaceContext', description: 'Inspect the selected connection context and its native conversation reference. No source content is returned.',
+  const inspect = buildTool({ name: 'getWorkspaceContext', description: 'Check the connected workspace ID, selected context and native conversation reference. OAuth workspace owners and admins also receive the workspace name. No source content is returned.',
     inputSchema: z.object({}).strict(), isReadOnly: true,
     async execute(_input, context) {
       const key = workspaceMcpContextBinding(context)
+      let workspaceName: string | undefined
+      if (key.kind === 'oauth_token') {
+        const { readConnectedWorkspace } = await import('../brain-mcp/connected-workspace.js')
+        workspaceName = (await readConnectedWorkspace(context.userId, context.workspaceId!))?.name
+      }
       return { data: { contextId: key.selectionId === DEFAULT_WORKSPACE_MCP_SELECTION ? null : key.selectionId,
+        ...(workspaceName !== undefined && { workspaceName }),
         sessionId: context.sessionId, workspaceId: context.workspaceId, assistantId: context.assistantId,
         openPath: workspaceMcpConversationPath(context.workspaceId!, context.sessionId),
         groupId: context.activeGroupId ?? null, projectId: context.activeProjectId ?? null } }

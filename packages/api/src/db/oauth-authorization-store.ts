@@ -14,7 +14,8 @@ import { readWorkspaceMcpConsent, type WorkspaceMcpConsent } from '../workspace-
  *      hashes set. Returned as `{access_token, refresh_token}`.
  *   3. **Refresh rotated.** Each /token refresh_token grant clears the old
  *      refresh hash and writes a new pair. Replay of the old refresh token
- *      fails the hash compare.
+ *      fails the hash compare. An opt-in service can recover the exact
+ *      same committed pair briefly with the original confidential attempt.
  *
  * The brain MCP endpoint looks up by `oat_*`'s id segment, scrypt-compares
  * `access_token_hash`, and resolves to `BrainAuth{workspaceId, scope}` —
@@ -24,11 +25,12 @@ import { readWorkspaceMcpConsent, type WorkspaceMcpConsent } from '../workspace-
  * Component tag: [COMP:api/oauth-authorization-store].
  */
 
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { query, queryWithRLS } from './client.js'
 import { hashSecret, verifySecret } from './api-key-store.js'
 
 const SECRET_BYTES = 32
+const SERVICE_RECOVERY_SECONDS = 120
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -131,11 +133,12 @@ export type OAuthAuthorizationStore = {
   rotateOnRefresh(params: {
     refreshId: string
     refreshSecret: string
+    recovery?: { attempt: string; signingSecret: string }
     clientId: string
   }): Promise<{ row: OAuthAuthorizationRow; tokens: MintedTokenPair } | null>
 
   /** Hot-path lookup by id (extracted from oat_* token). System-level. */
-  getByIdSystem(id: string): Promise<OAuthAuthorizationWithSecrets | null>
+  getByIdSystem(id: string, serviceMode?: 'canonical' | 'membership'): Promise<OAuthAuthorizationWithSecrets | null>
 
   /** Fire-and-forget on a successful MCP call. System-level. */
   touchLastUsedAt(id: string): Promise<void>
@@ -285,7 +288,7 @@ export function createDbOAuthAuthorizationStore(profile: OAuthAuthorizationAudie
         const result = await query<OAuthAuthorizationRow>(`WITH admitted AS MATERIALIZED (
           SELECT s.id FROM external_services s JOIN workspace_members m ON m.workspace_id=s.workspace_id AND m.user_id=$3
           WHERE s.id=$10 AND s.workspace_id=$4 AND s.oauth_client_id=$2 AND s.revision::text=$11
-            AND s.status='active' AND $9=ANY(s.redirect_uris)
+            AND s.status='active' AND $9=ANY(s.redirect_uris) AND (s.access_mode='canonical' OR $5='read')
         ), revoked AS (
           UPDATE oauth_authorizations SET revoked_at=now(),access_token_hash=NULL,refresh_token_hash=NULL,code_hash=NULL
           WHERE client_id=$2 AND user_id=$3 AND workspace_id=$4 AND audience='service' AND external_service_id=$10
@@ -416,11 +419,42 @@ export function createDbOAuthAuthorizationStore(profile: OAuthAuthorizationAudie
       if (!row.refreshTokenHash || !row.refreshTokenExpiresAt) return null
       if (row.clientId !== params.clientId) return null
       if (row.refreshTokenExpiresAt.getTime() <= Date.now()) return null
-      const ok = await verifySecret(params.refreshSecret, row.refreshTokenHash)
-      if (!ok) return null
+      // A lost response must not trigger another rotation. Bind the opt-in
+      // service exchange to both the old credential and a separate client nonce.
+      const recovery = serviceId && params.recovery
+      function nextToken(prefix: 'oat' | 'ort') {
+        if (!recovery) return mintTokenPlaintext(prefix, params.refreshId)
+        const secret = createHmac('sha256', recovery.signingSecret)
+          .update(JSON.stringify(['service-refresh-v1', prefix, serviceId, params.clientId,
+            params.refreshId, params.refreshSecret, recovery.attempt]))
+          .digest('base64url')
+        return { plaintext: `${prefix}_${params.refreshId}_${secret}`, secret }
+      }
+      const access = nextToken('oat')
+      const refresh = nextToken('ort')
+      async function recoverRotation(current: OAuthAuthorizationWithSecrets) {
+        if (!recovery || !current.accessTokenHash || !current.refreshTokenHash || !current.accessTokenExpiresAt) return null
+        // Bound recovery from issuance, never from last use or a retry.
+        const minimumRemaining = ACCESS_TOKEN_TTL_SECONDS - SERVICE_RECOVERY_SECONDS
+        if (current.accessTokenExpiresAt.getTime() <= Date.now() + minimumRemaining * 1000 ||
+            !await verifySecret(refresh.secret, current.refreshTokenHash) ||
+            !await verifySecret(access.secret, current.accessTokenHash)) return null
+        // Check authority and both hashes again after asynchronous verification.
+        // Return only public grant metadata, just like a normal rotation.
+        const live = (await query<OAuthAuthorizationRow>(
+          `SELECT ${COLS_ROW} FROM oauth_authorizations
+           WHERE id=$1 AND client_id=$2 AND revoked_at IS NULL AND ${audienceSql()}${applicationCurrentSql()}
+             AND refresh_token_hash=$3 AND access_token_hash=$4 AND refresh_token_expires_at>clock_timestamp()
+             AND access_token_expires_at>clock_timestamp()+$5::int*interval '1 second'`,
+          [params.refreshId, params.clientId, current.refreshTokenHash, current.accessTokenHash, minimumRemaining],
+        )).rows[0]
+        if (!live?.accessTokenExpiresAt) return null
+        const expiresIn = Math.floor((live.accessTokenExpiresAt.getTime() - Date.now()) / 1000)
+        if (expiresIn <= minimumRemaining) return null
+        return { row: live, tokens: { accessToken: access.plaintext, refreshToken: refresh.plaintext, expiresIn } }
+      }
+      if (!await verifySecret(params.refreshSecret, row.refreshTokenHash)) return recoverRotation(row)
 
-      const access = mintTokenPlaintext('oat', row.id)
-      const refresh = mintTokenPlaintext('ort', row.id)
       const accessHash = await hashSecret(access.secret)
       const refreshHash = await hashSecret(refresh.secret)
       const accessExpiresAt = new Date(Date.now() + ACCESS_TOKEN_TTL_SECONDS * 1000)
@@ -439,7 +473,15 @@ export function createDbOAuthAuthorizationStore(profile: OAuthAuthorizationAudie
         [row.id, accessHash, accessExpiresAt, refreshHash, refreshExpiresAt, row.refreshTokenHash],
       )
       const updated = upd.rows[0]
-      if (!updated) return null
+      if (!updated) {
+        if (!recovery) return null
+        const winner = (await query<OAuthAuthorizationWithSecrets>(
+          `SELECT ${COLS_WITH_SECRETS} FROM oauth_authorizations
+           WHERE id=$1 AND client_id=$2 AND revoked_at IS NULL AND ${audienceSql()}${applicationCurrentSql()}`,
+          [params.refreshId, params.clientId],
+        )).rows[0]
+        return winner ? recoverRotation(winner) : null
+      }
       return {
         row: updated,
         tokens: {
@@ -450,14 +492,18 @@ export function createDbOAuthAuthorizationStore(profile: OAuthAuthorizationAudie
       }
     },
 
-    async getByIdSystem(id) {
+    async getByIdSystem(id, serviceMode = 'canonical') {
+      // Bind the resource family before any service-specific data is loaded.
+      const modeFilter = serviceId ? `AND EXISTS (SELECT 1 FROM external_services s
+        WHERE s.id=oauth_authorizations.external_service_id AND s.access_mode=$2)` : ''
       const result = await query<OAuthAuthorizationWithSecrets>(
         `SELECT ${COLS_WITH_SECRETS}
          FROM oauth_authorizations
          WHERE id = $1 AND ${audienceSql()}${applicationCurrentSql()}
+           ${modeFilter}
            AND EXISTS (SELECT 1 FROM oauth_clients c WHERE c.client_id=oauth_authorizations.client_id AND c.revoked_at IS NULL)
          LIMIT 1`,
-        [id],
+        serviceId ? [id, serviceMode] : [id],
       )
       return result.rows[0] ?? null
     },

@@ -2,6 +2,7 @@
 
 import { ALIYUN_TOKEN_PLAN, QWEN_CODING_PLAN, type PersonalPlanSelector } from "@use-brian/shared/model-registry";
 import { useId, useState, useSyncExternalStore } from "react";
+import { ProfileFallbackControls } from "./profile-fallback";
 import { Button } from "@/components/ui/button";
 import { codingPlanRequest, CodingPlanRequestError } from "@/lib/api/qwen-coding-plan";
 import { useT } from "@/lib/i18n/client";
@@ -11,7 +12,9 @@ import { getUserInfo, subscribeUserInfo } from "@/lib/user";
 import { useCodingPlan } from "@/lib/use-coding-plan";
 
 /** [COMP:app-web/models-settings] Remount the secret input on any viewer or workspace change. */
-export function CodingPlanCard({ workspaceId, plan = QWEN_CODING_PLAN.selector }: { workspaceId: string; plan?: PersonalPlanSelector }) {
+export function CodingPlanCard({ workspaceId, plan = QWEN_CODING_PLAN.selector, children, onChanged }: {
+  workspaceId: string; plan?: PersonalPlanSelector; children?: React.ReactNode; onChanged?: () => Promise<void>;
+}) {
   const viewerId = useSyncExternalStore(subscribeUserInfo, () => getUserInfo()?.id ?? null, () => null);
   const { key, data, error, refresh } = useCodingPlan(workspaceId, viewerId, plan);
   const { codingPlan, tokenPlan } = useT().chrome.settingsModal;
@@ -21,10 +24,21 @@ export function CodingPlanCard({ workspaceId, plan = QWEN_CODING_PLAN.selector }
     return <Button variant="outline" onClick={() => void refresh()}>{title}: {codingPlan.retry}</Button>;
   }
   if (!data?.enabled) return null;
-  return <Connection key={key} plan={plan} viewerId={viewerId} cacheKey={key} workspaceId={workspaceId} connected={data.connected} />;
+  return <Connection key={key} plan={plan} viewerId={viewerId} cacheKey={key} workspaceId={workspaceId} connected={data.connected} onChanged={onChanged}>
+    {data.connected && (plan === QWEN_CODING_PLAN.selector && data.candidates ?
+      <ProfileFallbackControls label={codingPlan.model} policy={data.fallback} candidates={data.candidates}
+        hasDeploymentProvider={data.hasDeploymentProvider} save={async fallback => {
+          if (getUserInfo()?.id !== viewerId) throw new CodingPlanRequestError("viewer_changed");
+          const next = await codingPlanRequest(workspaceId, viewerId, { fallback }, plan);
+          if (getUserInfo()?.id === viewerId) {
+            evictSurfaceCacheKey(key);
+            seedSurfaceCache(key, next);
+          }
+        }} /> : children)}
+  </Connection>;
 }
 
-function Connection({ workspaceId, viewerId, cacheKey, connected, plan }: { workspaceId: string; viewerId: string; cacheKey: string; connected: boolean; plan: PersonalPlanSelector }) {
+function Connection({ workspaceId, viewerId, cacheKey, connected, plan, children, onChanged }: { children?: React.ReactNode; onChanged?: () => Promise<void>; workspaceId: string; viewerId: string; cacheKey: string; connected: boolean; plan: PersonalPlanSelector }) {
   const { chrome: { settingsModal: { codingPlan: t, tokenPlan } }, workspaceDetailInline: actions } = useT();
   const beijing = plan === ALIYUN_TOKEN_PLAN.selector;
   const labels = beijing ? tokenPlan : t;
@@ -45,7 +59,7 @@ function Connection({ workspaceId, viewerId, cacheKey, connected, plan }: { work
       setSecret("");
       evictSurfaceCacheKey(cacheKey);
       seedSurfaceCache(cacheKey, next);
-      if (beijing) evictSurfaceCacheKey(modelsKey);
+      if (beijing) { evictSurfaceCacheKey(modelsKey); void onChanged?.(); }
     } catch (error) {
       setFailure(error instanceof CodingPlanRequestError ? error.code : "failed");
     } finally {
@@ -79,6 +93,7 @@ function Connection({ workspaceId, viewerId, cacheKey, connected, plan }: { work
         </button>}
       </div>
     </form>
+    {!saving && children}
     {failure && <p role="alert" className="text-xs text-destructive">{failure === "failed" ? t.failed : t.errors[failure]}</p>}
     {!beijing && <p className="text-[12px] text-muted-foreground pt-1 leading-relaxed">{t.helper}</p>}
   </section>;

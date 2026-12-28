@@ -279,6 +279,63 @@ async function issueOAuth(surface: 'brain' | 'assistant', scope: 'read' | 'read_
   return {clientId,key:token.body.access_token as string,refresh:token.body.refresh_token as string,id:parseOAuthBearerToken(token.body.access_token,'oat')!.id}
 }
 describe('[COMP:api/workspace-mcp] explicit native workspace profiles', () => {
+  it.each(['read', 'read_write'] as const)('checks Brain OAuth workspace identity through admitted context (%s)', async scope => {
+    const grant = await issueOAuth('brain', scope)
+    const consent = (await oauthStore.getByIdSystem(grant.id))!.workspaceMcpConsent!
+    expect(consent.operationNames).toContain('getWorkspaceContext')
+    expect(consent.operationNames).not.toContain('getConnectedWorkspace')
+    const invoke = async (name: string, args = {}) =>
+      (await call('brain', grant.key, 'tools/call', { name, arguments: args })).body.result
+    const name = 'getConnectedWorkspace'
+    const expected = { id: workspace, name: 'Fictional MCP workspace' }
+    const listed = await call('brain', grant.key, 'tools/list', {})
+    expect(listed.body.result.tools).toContainEqual(expect.objectContaining({ name }))
+    const direct = await invoke(name)
+    expect(direct.isError, JSON.stringify(direct)).toBeFalsy()
+    expect(direct.structuredContent).toEqual(expected)
+    expect(JSON.parse(direct.content[0].text)).toEqual(expected)
+    expect((await invoke('getWorkspaceContext')).structuredContent.data).toMatchObject({
+      workspaceId: workspace, workspaceName: expected.name, assistantId: assistant,
+    })
+    const schema = await invoke('getWorkspaceOperationSchema', { name })
+    const params = { name, schemaRevision: schema.structuredContent.data.schemaRevision }
+    try {
+      await pool.query("UPDATE workspaces SET name='Renamed fixture' WHERE id=$1", [workspace])
+      const compact = await invoke('callWorkspaceOperation', params)
+      expect(compact.structuredContent).toEqual({ id: workspace, name: 'Renamed fixture' })
+    } finally {
+      await pool.query('UPDATE workspaces SET name=$2 WHERE id=$1', [workspace, expected.name])
+    }
+    expect((await invoke('callWorkspaceOperation', { ...params, arguments: { workspaceId: randomUUID() } })).isError).toBe(true)
+    await oauthStore.revoke(actor, grant.id)
+    expect((await call('brain', grant.key, 'tools/call', { name, arguments: {} })).response.status).toBe(401)
+  })
+
+  it('withholds Brain OAuth workspace identity after loss of the authorized role', async () => {
+    const grant = await issueOAuth('brain')
+    try {
+      await pool.query("UPDATE workspace_members SET role='member' WHERE workspace_id=$1 AND user_id=$2", [workspace, actor])
+      const result = await call('brain', grant.key, 'tools/call', { name: 'getConnectedWorkspace', arguments: {} })
+      expect(result.body.result.isError).toBe(true)
+      expect(result.response.text).not.toContain('Fictional MCP workspace')
+    } finally {
+      await pool.query("UPDATE workspace_members SET role='owner' WHERE workspace_id=$1 AND user_id=$2", [workspace, actor])
+    }
+  })
+
+  it('keeps the Brain OAuth workspace identity alias off keys and Assistant OAuth', async () => {
+    for (const surface of ['brain', 'assistant'] as const) {
+      const grant = surface === 'brain' ? await issue(surface) : await issueOAuth(surface)
+      const context = await call(surface, grant.key, 'tools/call', { name: 'getWorkspaceContext', arguments: {} })
+      const data = context.body.result.structuredContent.data
+      expect(data.workspaceId).toBe(workspace)
+      if (surface === 'assistant') expect(data.workspaceName).toBe('Fictional MCP workspace')
+      else expect(data).not.toHaveProperty('workspaceName')
+      const result = await call(surface, grant.key, 'tools/call', { name: 'getConnectedWorkspace', arguments: {} })
+      expect(result.body.result.isError).toBe(true)
+    }
+  })
+
   it.each(['brain','assistant'] as const)('[COMP:api/brain-oauth] %s permits only denial without a workspace', async surface => {
     const {signed} = await startOAuth(surface,'read')
     const decide = (decision: 'allow' | 'deny') => request(app).post(`/oauth/${surface}/consent`)

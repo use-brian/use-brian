@@ -1,3 +1,4 @@
+import { sanitize, type AnalyticsLogger, type AnalyticsEvent } from '@use-brian/core/analytics/logger.js'
 import { inheritRoutineCalendarRead } from '@use-brian/core/engine/routine-read-ownership.js'
 import type { QueryLoopOptions } from '@use-brian/agent-runtime/engine/query-loop.js'
 import type { ContentBlock, LLMProvider, Message } from '@use-brian/agent-runtime/providers/types.js'
@@ -179,6 +180,8 @@ export type TurnModelServices = {
   provider: LLMProvider
   configuredProviders: ProviderAvailability | undefined
   resolveWorkspaceCustomLlm: WorkspaceCustomLlmResolver | null
+  resolveProfileFallback?: ReturnType<typeof import('../custom-llm-runtime.js').createProfileFallbackResolver>
+  disableChatFallback?: boolean
   resolveCodingPlan?: import('../qwen-coding-plan.js').CodingPlan['resolve']
   resolveTokenPlan?: import('../qwen-coding-plan.js').CodingPlan['resolve']
   resolveLegacyByoKey: ((workspaceId: string) => Promise<string | null>) | null
@@ -202,9 +205,24 @@ export type PreparedTurnModel = PreparedModelSelection & {
   providerKeySource: 'platform' | 'user'
   usedLegacyByoKey: boolean
   imageRoute: 'serve_on_route' | 'fall_back_to_builtin' | 'refuse'
+  profileFallback?: ResolvedWorkspaceCustomLlm['fallback']
   refusal?: 'custom_model_unavailable' | 'coding_plan_unavailable'
   budget?: { maxTurns: number; maxToolCalls: number } | null
 }
+// The terminal model may already be back on the primary after a tool call.
+export function logProfileFallbacks(analytics: Pick<AnalyticsLogger, 'logEvent'> | undefined,
+  identity: Pick<AnalyticsEvent, 'userId' | 'assistantId' | 'sessionId' | 'channelType'>,
+  model: Pick<PreparedTurnModel, 'profileFallback' | 'customLlm' | 'model' | 'logicalTier'>) {
+  const state = model.profileFallback
+  if (!analytics || !state) return
+  const endpoint_profile = sanitize(model.customLlm?.selector ?? model.model)
+  if (state.customProfileId) analytics.logEvent({ ...identity, eventName: 'custom_llm_profile_fallback',
+    metadata: { endpoint_profile, fallback_profile: sanitize(state.customProfileId) } })
+  if (state.deployment) analytics.logEvent({ ...identity, eventName: 'custom_llm_endpoint_fallback',
+    metadata: { endpoint_profile, reason: sanitize(state.deployment.reason), status: state.deployment.status ?? 0,
+      served_model: sanitize(state.deployment.model), model_tier: sanitize(model.logicalTier) } })
+}
+
 export type PreparedBackgroundModel = Omit<PreparedModelSelection, 'model'> & {
   model: string | undefined
   customLlm: ResolvedWorkspaceCustomLlm | null
@@ -223,6 +241,7 @@ const snapshotRuntime = (runtime: ResolvedWorkspaceCustomLlm | null): ResolvedWo
   const keySource = runtime.providerKeySource, browser = runtime.browserUse
   const snapshot: ResolvedWorkspaceCustomLlm = {
     provider: runtime.provider, selector: runtime.selector, fallback: runtime.fallback,
+    primary: runtime.primary && Object.freeze({ provider: runtime.primary.provider, providerKeySource: runtime.primary.providerKeySource }),
     profileId: runtime.profileId, modelTier: runtime.modelTier,
     inputTokenLimit: runtime.inputTokenLimit, maxTokens: runtime.maxTokens,
     routeKind: runtime.routeKind, supportsVision: runtime.supportsVision, providerKeySource: keySource,
@@ -272,7 +291,8 @@ export function captureTurnModelPreparation(invocation: TurnModelInvocation, inp
   const resolveCustom = async (request: Parameters<WorkspaceCustomLlmResolver>[0], enabled = true) => {
     if (!enabled || !services.resolveWorkspaceCustomLlm) return null
     await current()
-    const resolved = await services.resolveWorkspaceCustomLlm(request)
+    const resolved = await services.resolveWorkspaceCustomLlm(services.disableChatFallback
+      ? { ...request, allowFailureFallback: false } : request)
     await current()
     return snapshotRuntime(resolved)
   }
@@ -455,6 +475,7 @@ export function captureTurnModelPreparation(invocation: TurnModelInvocation, inp
       let logicalModel: string, logicalTier: string, model: string
       let runtime: ResolvedWorkspaceCustomLlm | null = null, provider = services.provider
       let keySource: 'user' | 'platform' = 'platform', usedLegacyByoKey = false
+      let profileFallback: PreparedTurnModel['profileFallback']
       let imageRoute: PreparedTurnModel['imageRoute'] = 'serve_on_route'
       let refusal: PreparedTurnModel['refusal']
       let budget: PreparedTurnModel['budget']
@@ -471,9 +492,14 @@ export function captureTurnModelPreparation(invocation: TurnModelInvocation, inp
           const personal = eligible ? await resolve?.({ workspaceId, userId: actorUserId }) : null
           await current()
           const row = registryRow(QWEN_CODING_PLAN.model)!
-          return Object.freeze({ provider: personal ?? services.provider, model: request.requestedModel,
+          const personalRoute = personal && workspaceId && request.requestedModel === QWEN_CODING_PLAN.selector && !services.disableChatFallback
+            ? await services.resolveProfileFallback?.({ workspaceId, selector: request.requestedModel, subscriberId: actorUserId },
+              personal, 'standard', row.capabilities.vision) : undefined
+          await current()
+          return Object.freeze({ provider: personalRoute?.provider ?? personal ?? services.provider, model: request.requestedModel,
+            profileFallback: personalRoute?.fallback,
             logicalTier: 'standard', logicalModel: MODEL_MAP.standard, configuredProviders: undefined,
-            customLlm: null, providerKeySource: 'user', usedLegacyByoKey: false,
+            customLlm: null, get providerKeySource() { return personalRoute?.fallback.serving === 'deployment' ? 'platform' as const : 'user' as const }, usedLegacyByoKey: false,
             imageRoute: request.hasImage && !row.capabilities.vision ? 'refuse' : 'serve_on_route',
             refusal: personal ? undefined : 'coding_plan_unavailable', maxTokens: row.maxOutput, inputTokenLimit: row.contextWindow })
         }
@@ -493,7 +519,18 @@ export function captureTurnModelPreparation(invocation: TurnModelInvocation, inp
           if (imageRoute === 'fall_back_to_builtin') {
             runtime = null
             const byo = await legacy(); provider = byo ?? services.provider; keySource = byo ? 'user' : 'platform'; usedLegacyByoKey = Boolean(byo)
-          } else if (runtime) { provider = runtime.provider; keySource = runtime.providerKeySource }
+          }
+          if (usedLegacyByoKey && !services.disableChatFallback && isCustomLlmTier(logicalTier)) {
+            // A workspace Gemini key always serves the Gemini profile, even
+            // when the deployment prefers a different provider.
+            model = logicalModel
+            const row = registryRow(model)
+            if (row?.provider === 'gemini') {
+              const legacyRoute = await services.resolveProfileFallback?.({ workspaceId, selector: `gemini:${row.alias}` },
+                provider, logicalTier, row.capabilities.vision)
+              if (legacyRoute) { provider = legacyRoute.provider; profileFallback = legacyRoute.fallback }
+            }
+          }
         }
       } else if (request.kind === 'channel' || request.kind === 'public') {
         const selected = resolveChatModelSelection(request.requestedAlias, request.plan, request.budgetStatus, services.configuredProviders)
@@ -542,8 +579,10 @@ export function captureTurnModelPreparation(invocation: TurnModelInvocation, inp
       }
       if (runtime?.routeKind === 'managed') model = runtime.selector
       await current()
-      return Object.freeze({ provider, model, logicalModel, logicalTier, configuredProviders: services.configuredProviders,
-        customLlm: runtime, get providerKeySource() { return runtime?.providerKeySource ?? keySource }, usedLegacyByoKey, imageRoute, refusal, budget,
+      return Object.freeze({ provider, model, logicalModel, logicalTier, configuredProviders: usedLegacyByoKey ? undefined : services.configuredProviders,
+        customLlm: runtime, profileFallback: runtime?.fallback ?? profileFallback,
+        get providerKeySource() { return runtime?.providerKeySource ?? (profileFallback?.serving === 'deployment' ? 'platform' : keySource) },
+        usedLegacyByoKey, imageRoute, refusal, budget,
         maxTokens: runtime?.maxTokens, inputTokenLimit: runtime?.inputTokenLimit })
     },
   }
@@ -576,11 +615,11 @@ export async function resolveWorkspaceTurnLlm(params: {
   requestedModel?: string
   requestedTier: string
   platformProvider: LLMProvider
-  resolveWorkspaceCustomLlm: import('../custom-llm-runtime.js').WorkspaceCustomLlmResolver | null
+  resolveWorkspaceCustomLlm: WorkspaceCustomLlmResolver | null
   resolveLegacyByoKey: (() => Promise<string | null>) | null
   buildLegacyByoProvider: ((apiKey: string) => LLMProvider) | null
 }): Promise<{
-  customRuntime: import('../custom-llm-runtime.js').ResolvedWorkspaceCustomLlm | null
+  customRuntime: ResolvedWorkspaceCustomLlm | null
   provider: LLMProvider
   providerKeySource: 'user' | 'platform'
   usedLegacyByoKey: boolean
@@ -591,9 +630,6 @@ export async function resolveWorkspaceTurnLlm(params: {
         requestedModel: params.requestedModel,
         requestedTier: params.requestedTier,
         allowDefault: true,
-        // This is the main user-facing web turn, and it has a `notice` lane
-        // to announce a fallback on. Background lanes below must NOT pass
-        // this - see the resolver's `allowFailureFallback` docs.
         allowFailureFallback: true,
       })
     : null
@@ -601,23 +637,12 @@ export async function resolveWorkspaceTurnLlm(params: {
     return {
       customRuntime,
       provider: customRuntime.provider,
-      providerKeySource: 'user',
+      providerKeySource: customRuntime.providerKeySource,
       usedLegacyByoKey: false,
     }
   }
-  if (params.requestedModel) {
-    return {
-      customRuntime: null,
-      provider: params.platformProvider,
-      providerKeySource: 'platform',
-      usedLegacyByoKey: false,
-    }
-  }
-
-  // Legacy Gemini settings are consulted only when no workspace custom
-  // endpoint applies. A stale encrypted legacy row must not block a valid
-  // custom selection, while legacy decrypt failures remain fail-closed here.
-  if (params.resolveLegacyByoKey && params.buildLegacyByoProvider) {
+  // Never substitute a workspace Gemini key for an explicit custom selection.
+  if (!params.requestedModel && params.resolveLegacyByoKey && params.buildLegacyByoProvider) {
     const byoKey = await params.resolveLegacyByoKey()
     if (byoKey) {
       return {
