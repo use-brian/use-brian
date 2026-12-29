@@ -5,8 +5,8 @@ import type { ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 
 // The user-reachable ingestion-recovery tools (file-artifacts.md §"Re-ingest",
 // transcription.md §"Re-processing"). The invariant under test in both: an
-// staged or already-ingested/processed target is NEVER silently run — the first
-// call asks for a user-approved confirm; only confirm: true enqueues.
+// file or recording without an explicit request must never be processed.
+// A direct first transcription request cannot authorize duplicate processing.
 
 const ctx: ToolContext = {
   userId: 'u-1',
@@ -133,6 +133,7 @@ describe('[COMP:recordings/reprocess-recording-tool] reprocessRecording', () => 
   const REC = {
     id: 'rec-1',
     workspaceId: 'ws-1',
+    status: 'awaiting_upload',
     sourceKind: 'recording',
     sourceRef: { gcsKey: 'k', fileName: 'meeting.mp4' } as Record<string, unknown> | null,
     durationMs: 20 * 60 * 1000,
@@ -145,6 +146,47 @@ describe('[COMP:recordings/reprocess-recording-tool] reprocessRecording', () => 
       surchargeCredits: vi.fn(() => 2),
     }
   }
+
+  const direct = { recordingId: 'rec-1', startTranscription: true }
+  const web = { ...ctx, attended: true, userMessageText: 'Transcribe this recording' }
+
+  it('starts first transcription on a direct Page request without a quote turn or blueprint', async () => {
+    const deps = makeDeps({}, false)
+    const result = await createReprocessRecordingTool(deps).execute(direct, { ...web, transport: 'web', channelType: 'doc' })
+    expect(result.data).toEqual({ kind: 'recording_transcription_queued', recordingId: 'rec-1', status: 'queued' })
+    expect(deps.enqueue).toHaveBeenCalledExactlyOnceWith({
+      workspaceId: 'ws-1', recordingId: 'rec-1', actingUserId: 'u-1', blueprintSlug: null, firstTranscription: true,
+    })
+  })
+
+  it('does not convert a quote, a repeated start, or an unproven upload into a job', async () => {
+    const deps = makeDeps({}, false)
+    const tool = createReprocessRecordingTool(deps)
+    const quote = await tool.execute({ recordingId: 'rec-1' }, { ...web, userMessageText: 'How much will this cost?' })
+    expect(quote.data).toContain('2 credits')
+    expect(quote.data).not.toContain('CONFIRMATION REQUIRED')
+    expect(deps.enqueue).not.toHaveBeenCalled()
+    for (const state of [{ status: 'queued' }, { status: 'processing' }, { status: 'failed' },
+      { status: 'processed' }, { durationMs: 0 }, { sourceRef: null }]) {
+      const other = makeDeps(state, false)
+      await createReprocessRecordingTool(other).execute(direct, web)
+      expect(other.enqueue).not.toHaveBeenCalled()
+    }
+    const completed = makeDeps({}, true)
+    expect((await createReprocessRecordingTool(completed).execute(direct, web)).data).toMatch(/CONFIRMATION REQUIRED/)
+    expect(completed.enqueue).not.toHaveBeenCalled()
+  })
+
+  it('keeps direct starts separate from unattended execution, channel consent, briefs and repeat approval', async () => {
+    const deps = makeDeps({}, false)
+    const tool = createReprocessRecordingTool(deps)
+    for (const turn of [{ ...web, userMessageText: ' ' }, { ...web, attended: false }, { ...web, transport: 'telegram' }]) {
+      expect((await tool.execute(direct, turn)).isError).toBe(true)
+    }
+    expect((await tool.execute({ ...direct, confirm: true }, web)).isError).toBe(true)
+    expect((await tool.execute({ ...direct, blueprintSlug: 'summary' }, web)).isError).toBe(true)
+    expect(deps.enqueue).not.toHaveBeenCalled()
+  })
 
   it('GUARD: an already-processed recording returns a confirmation request, enqueues nothing', async () => {
     const deps = makeDeps({}, true)

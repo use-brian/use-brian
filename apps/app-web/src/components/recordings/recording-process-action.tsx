@@ -7,7 +7,7 @@ import { confirmAndProcessRecording } from "@/lib/recordings/confirm-and-process
 import { dispatchRecordingParticipantsUpdated } from "@/lib/recordings/recording-events";
 import { Button } from "@/components/ui/button";
 
-/** [COMP:app-web/recording-chrome] Preparation never substitutes for cost confirmation. */
+/** [COMP:app-web/recording-chrome] Transcribe authorizes the first run. Recovery and retries keep their review step. */
 export function RecordingProcessAction({ workspaceId, recordingId, mime, retry = false, recovery }: {
   workspaceId: string; recordingId: string; mime: string; retry?: boolean;
   recovery?: RecordingRecovery | null;
@@ -25,7 +25,10 @@ export function RecordingProcessAction({ workspaceId, recordingId, mime, retry =
     try {
       const prepared = recovery ? await recoverRecording(workspaceId, recordingId) : null;
       const target = prepared?.replacementId ?? recordingId;
-      const result = await confirmAndProcessRecording({ workspaceId, recordingId: target, t, isVideo: mime.startsWith("video/") });
+      const result = await confirmAndProcessRecording({
+        workspaceId, recordingId: target, t, isVideo: mime.startsWith("video/"),
+        automatic: retry || recovery ? false : "transcript-only",
+      });
       if (result.outcome === "queued") { setQueued(true); setMessage(t.recordings.processQueued); }
       // A cancellation still leaves a valid prepared replacement, never a job.
       dispatchRecordingParticipantsUpdated({ recordingId });

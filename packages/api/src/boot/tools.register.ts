@@ -327,11 +327,12 @@ export function registerTools(scope: ToolsScope) {
     tools.set(
       'reprocessRecording',
       createReprocessRecordingTool({
-        getRecording: async (actorUserId, recordingId) => {
-          const recording = await getRecording(actorUserId, recordingId)
+        getRecording: async (actorUserId, recordingId, context) => {
+          const recording = await getRecording(context.executionContext?.security.access ?? actorUserId, recordingId, { currentOnly: true })
           return recording
             ? {
                 id: recording.id,
+                status: recording.status,
                 workspaceId: recording.workspaceId,
                 // An existing recording: its `recordings` row (createRecording in
                 // db/recordings-store.ts, at upload) already indexes this Episode.

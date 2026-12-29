@@ -67,6 +67,8 @@ export async function enqueueRecordingJob(input: {
   recordingId: string
   workspaceId: string
   actingUserId: string
+  /** An explicit first transcription must never turn into a later re-run. */
+  firstTranscription?: boolean
   blueprintSlug?: string | null
   /** Destination page for the brief (migration 353). Omit → workspace root. */
   parentPageId?: string | null
@@ -81,10 +83,25 @@ export async function enqueueRecordingJob(input: {
         selection,
       })).id
     : null
-  const sql = `INSERT INTO recording_jobs (recording_id, workspace_id, acting_user_id, blueprint_slug, parent_page_id)
-     VALUES ($1, $2, $3, $4, $5)
-     ON CONFLICT DO NOTHING
-     RETURNING id`
+  // Lock and recheck the staged row at the write boundary. A worker can
+  // finish between a tool lookup and this call. Publish queued status only
+  // if this statement inserted the job, never over a worker's newer status.
+  const insert = `INSERT INTO recording_jobs (recording_id, workspace_id, acting_user_id, blueprint_slug, parent_page_id)`
+  const sql = input.firstTranscription
+    ? `WITH staged AS (
+         SELECT id, workspace_id FROM recordings
+         WHERE id = $1 AND workspace_id = $2 AND status = 'awaiting_upload'
+           AND duration_ms > 0 AND gcs_key IS NOT NULL AND transcript_file_id IS NULL
+           AND valid_to IS NULL AND retracted_at IS NULL AND NOT scope_held
+           AND NOT EXISTS (SELECT 1 FROM recording_jobs WHERE recording_id = $1 AND status = 'done')
+         FOR UPDATE
+       ), inserted AS (
+         ${insert} SELECT id, workspace_id, $3, $4, $5 FROM staged
+         ON CONFLICT DO NOTHING RETURNING id, recording_id
+       )
+       UPDATE recordings r SET status = 'queued', updated_at = now()
+       FROM inserted WHERE r.id = inserted.recording_id RETURNING inserted.id`
+    : `${insert} VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING RETURNING id`
   const values = [
     input.recordingId,
     input.workspaceId,

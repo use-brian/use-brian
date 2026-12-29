@@ -13368,7 +13368,7 @@ export const zh: Dictionary = {
     confirmFree: "這段錄音較短，轉錄已包含在內。要轉錄嗎？",
     confirmAction: "轉錄",
     queued: "錄音已上傳。正在背景轉錄，稍後會歸檔到大腦。",
-    staged: "錄音已附加。尚未開始處理。",
+    staged: "錄音已上傳。",
     tooLong: "該錄音過長。暫不支援超過 3 小時的錄音；請拆分檔案。",
     cannotReadDuration: "無法讀取該錄音的長度。請重新匯出檔案後再試。",
     failed: "無法處理該錄音。請重試。",
@@ -13441,7 +13441,7 @@ export const zh: Dictionary = {
     liveTranscriptGap: "此处有{count}个实时逐字稿窗口不可用。",
     transcriptPending: "录音处理完成后,逐字稿会显示在这里。",
     statusStagedTitle: "可以播放了",
-    statusStagedBody: "上传已完成。你可以播放并在笔记中添加时间戳。需要转录时，请让 Brian 处理。",
+    statusStagedBody: "你可以播放錄音並在筆記中加入時間戳記。選擇「轉錄」即可開始，轉錄可能會使用點數。",
     statusProcessingTitle: "正在处理此录音",
     statusProcessingBody:
       "转录正在后台运行。完成后，逐字稿和行动项会显示在这里。",

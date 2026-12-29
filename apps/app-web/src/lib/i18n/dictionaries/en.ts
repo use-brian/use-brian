@@ -13691,7 +13691,7 @@ export const en = {
     confirmFree: "This recording is short, so transcribing it is included. Transcribe it?",
     confirmAction: "Transcribe",
     queued: "Recording uploaded. Transcribing in the background; it will be filed to the brain shortly.",
-    staged: "Recording attached. Processing has not started.",
+    staged: "Recording uploaded.",
     tooLong: "That recording is too long. Recordings over 3 hours are not supported yet; split the file.",
     cannotReadDuration: "We could not read that recording's length. Re-export the file and try again.",
     failed: "We could not process that recording. Please try again.",
@@ -13764,7 +13764,7 @@ export const en = {
     liveTranscriptGap: "{count} live transcript window(s) were unavailable here.",
     transcriptPending: "The transcript will appear here once the recording finishes processing.",
     statusStagedTitle: "Ready to play",
-    statusStagedBody: "The upload is complete. You can play it and add timestamps to your notes. Ask Brian to process it when you want a transcript.",
+    statusStagedBody: "You can play this recording and add timestamps to your notes. Select Transcribe to start. Transcription may use credits.",
     statusProcessingTitle: "Processing this recording",
     statusProcessingBody:
       "Transcription is running in the background. The transcript and action items appear here when it finishes.",
