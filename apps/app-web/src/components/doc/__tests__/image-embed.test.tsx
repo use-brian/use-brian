@@ -18,6 +18,7 @@ vi.mock("@/lib/auth-fetch", () => ({
 vi.mock("@/lib/api/workspaces",()=>({updateWorkspacePickerPreferences:vi.fn(async()=>{})}));
 
 import { BlockImage } from "../block-image";
+import { queueMediaUpload } from "../doc-media-uploads";
 import { BlockFile } from "../block-file";
 
 /** Image and file blocks render authorized bytes as object URLs.
@@ -57,6 +58,71 @@ describe("[COMP:app-web/image-embed] Durable image/file embed render", () => {
     sizeBytes: 4,
     name: "shot.png",
   };
+
+  describe("[COMP:app-web/media-uploads] Page uploads", () => {
+    async function pick(file: File) {
+      const input = container.querySelector("input")!;
+      Object.defineProperty(input, "files", { configurable: true, value: [file] });
+      await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+    }
+
+    it("rejects pasted recordings at the limit before POST and accepts a smaller replacement", async () => {
+      const onChange = vi.fn();
+      const audio = new File(["sample"], "meeting.mp3", { type: "audio/mpeg" });
+      Object.defineProperty(audio, "size", { value: 20 * 1024 * 1024 });
+      queueMediaUpload("f1", audio);
+      mount(<BlockFile block={{ kind: "file", id: "f1", ref: null }} blockId="f1" workspaceId="ws_1" onChange={onChange} />);
+      expect(mockAuthFetch).not.toHaveBeenCalled();
+      expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/20 MB.*chat/);
+      expect(onChange).not.toHaveBeenCalled();
+      mockAuthFetch.mockResolvedValueOnce(Response.json({ files: [{ id: "wf_1" }] }));
+      await pick(new File(["short"], "clip.mp3", { type: "audio/mpeg" }));
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(onChange).toHaveBeenCalledWith({ ref: {
+        bucket: "workspace_files", path: "wf_1", name: "clip.mp3", sizeBytes: 5, mimeType: "audio/mpeg",
+      } });
+    });
+
+    it("blocks oversized images from the picker and handles a server size rejection", async () => {
+      mount(<BlockImage block={{ kind: "image", id: "i1", ref: null }} blockId="i1" workspaceId="ws_1" />);
+      const image = new File(["sample"], "large.png", { type: "image/png" });
+      Object.defineProperty(image, "size", { value: 26 * 1024 * 1024 });
+      await pick(image);
+      expect(mockAuthFetch).not.toHaveBeenCalled();
+      const message = container.querySelector('[role="alert"]')?.textContent;
+      expect(message).toContain("20 MB");
+      mockAuthFetch.mockResolvedValueOnce(new Response("<html>Gateway</html>", { status: 413 }));
+      await pick(new File(["small"], "small.png", { type: "image/png" }));
+      expect(mockAuthFetch).toHaveBeenCalledTimes(1);
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe(message);
+    });
+
+    it.each([
+      ["unsupported_type", en.docPage.mediaBlock.unsupportedFile],
+      ["quota_exceeded", en.docPage.mediaBlock.storageFull],
+      ["read_only", en.docPage.mediaBlock.uploadDenied],
+    ])("explains %s using local copy", async (code, message) => {
+      mount(<BlockFile block={{ kind: "file", id: "f1", ref: null }} blockId="f1" workspaceId="ws_1" />);
+      mockAuthFetch.mockResolvedValueOnce(Response.json({ files: [{ code, error: "backend details" }] }));
+      await pick(new File(["data"], "sample.bin"));
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe(message);
+    });
+
+    it("never renders raw HTTP, per-file or network errors", async () => {
+      const onChange = vi.fn();
+      mount(<BlockFile block={{ kind: "file", id: "f1", ref: null }} blockId="f1" workspaceId="ws_1" onChange={onChange} />);
+      mockAuthFetch
+        .mockResolvedValueOnce(new Response("<html>Internal Server Error</html>", { status: 500 }))
+        .mockResolvedValueOnce(Response.json({ files: [{ error: "backend details" }] }))
+        .mockRejectedValueOnce(new TypeError("connection details"));
+      for (let n = 0; n < 3; n++) {
+        await pick(new File(["data"], "file.txt", { type: "text/plain" }));
+        expect(container.querySelector('[role="alert"]')?.textContent).toBe(en.docPage.mediaBlock.uploadFailed);
+        expect(container.querySelector("button")?.disabled).toBe(false);
+      }
+      expect(onChange).not.toHaveBeenCalled();
+    });
+  });
 
   it("renders the picker affordance when the image block has no ref yet", () => {
     mount(

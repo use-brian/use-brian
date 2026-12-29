@@ -21,7 +21,8 @@
  * [COMP:api/doc-files]
  */
 
-import { Router } from 'express'
+import { Router, type NextFunction, type Request, type Response } from 'express'
+import { DOC_FILE_LIMIT_BYTES } from '@use-brian/shared'
 import { randomUUID } from 'node:crypto'
 import multer from 'multer'
 import { z } from 'zod'
@@ -34,13 +35,12 @@ import type { getWorkspaceFileReadProjection } from '../db/workspace-files.js'
 import { workspaceFileReadRevision } from '../files/files-api.js'
 import { safeDownloadName } from '../files/file-download.js'
 
-const MAX_FILE_SIZE = 20 * 1024 * 1024 // 20 MB
 const MAX_FILES_PER_REQUEST = 10
 
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: MAX_FILE_SIZE,
+    fileSize: DOC_FILE_LIMIT_BYTES,
     files: MAX_FILES_PER_REQUEST,
   },
 })
@@ -123,6 +123,7 @@ export function docFilesRoutes(deps: DocFilesDeps): Router {
       sizeBytes?: number
       name: string
       error?: string
+      code?: string
     }> = []
 
     for (const file of files) {
@@ -131,7 +132,7 @@ export function docFilesRoutes(deps: DocFilesDeps): Router {
       const fileName = Buffer.from(file.originalname, 'latin1').toString('utf8')
 
       if (!isAllowedMime(file.mimetype, file.originalname)) {
-        results.push({ error: `Unsupported file type: ${file.mimetype}`, name: fileName })
+        results.push({ code: 'unsupported_type', error: `Unsupported file type: ${file.mimetype}`, name: fileName })
         continue
       }
 
@@ -147,7 +148,7 @@ export function docFilesRoutes(deps: DocFilesDeps): Router {
         })
 
         if (!result.ok) {
-          results.push({ error: mapFilesError(result.error), name: fileName })
+          results.push({ code: result.error.kind, error: mapFilesError(result.error), name: fileName })
           continue
         }
 
@@ -162,7 +163,7 @@ export function docFilesRoutes(deps: DocFilesDeps): Router {
         })
       } catch (err) {
         console.error('[doc-files] upload failed:', err)
-        results.push({ error: 'Failed to store file', name: fileName })
+        results.push({ code: 'storage_failed', error: 'Failed to store file', name: fileName })
       }
     }
 
@@ -256,6 +257,16 @@ export function docFilesRoutes(deps: DocFilesDeps): Router {
       console.error('[doc-files] byte-read failed:', err)
       res.status(500).json({ error: 'Failed to load file' })
     }
+  })
+
+  // Multipart limits fire before the upload handler can respond.
+  router.use((error: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (!(error instanceof multer.MulterError)) return next(error)
+    if (error.code === 'LIMIT_FILE_SIZE') {
+      res.status(413).json({ error: 'file_too_large', limitBytes: DOC_FILE_LIMIT_BYTES })
+      return
+    }
+    res.status(400).json({ error: 'upload_rejected' })
   })
 
   return router

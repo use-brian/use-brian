@@ -61,3 +61,6 @@ export {CaptureConfigurationSchema,EngineeringCaptureReceiptSchema,EngineeringHi
  type CaptureConfiguration,type EngineeringCaptureReceipt,type EngineeringHistoryQuery,type EngineeringHistoryCommand} from './engineering-history.js'
 
 export type { AttendedConnectorSetupInput, ManagedApplication, ManagedGrant, ManagedCredential, ManagedSchema, ManagedSource, ApplicationManagementOverview, ApplicationManagementCommand, ManagementReview, ManagementGovernanceCatalog, ApplicationManagementResult } from './application-management.js'
+
+/** Page media uses Multer, which rejects a file as soon as it reaches this size. */
+export const DOC_FILE_LIMIT_BYTES = 20 * 1024 * 1024
