@@ -180,8 +180,8 @@ export function createListRecordingsTool(): Tool {
       '"Tuesday\'s call", "my last meeting with Acme", or "the memos from last week". Returns metadata ' +
       'only (id, title, kind, when, duration, status, download availability), newest first. Includes recordings before ' +
       'transcription finishes: report their status when queued or processing. An awaiting_upload ' +
-      'row reserves the recording identity but does not yet prove uploaded media exists. Use the ' +
-      "returned `recordingId` with `searchRecording` to read what was actually said. If you don't know " +
+      'row reserves the recording identity. A proven upload with duration can be transcribed directly on explicit request. ' +
+      "Use the returned `recordingId` with `searchRecording` to read what was actually said. If you don't know " +
       'which recording is relevant, search the brain instead and look for transcript hits.',
     inputSchema: listInputSchema,
     isReadOnly: true,

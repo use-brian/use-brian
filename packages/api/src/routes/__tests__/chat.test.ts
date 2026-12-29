@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { chatRoutes, mayUsePersonalChatSession, createResearchWorkerDrainPrompt, appAssistantForbidsResearch, appAssistantForbidsCoordinator, isAdaptiveResearchEligible, isUserBlocked, sanitizeTitle, buildActivePageInstruction, buildActiveRecordingInstruction, recordingParticipantsUpdatedReceipt, buildViewingSkillBlock, resolveStickyChannelId, isAppSurface, attachUserVisibleContext, settleInlineToolApproval, buildAttachedRecordingContext, buildUnscopedFileAttachmentInstruction, mayOfferWorkspaceChatHandoff, turnInputAdmission, SSE_KEEPALIVE_INTERVAL_MS, filterBrainSurfaceTools } from '../chat.js'
+import { chatRoutes, mayUsePersonalChatSession, createResearchWorkerDrainPrompt, appAssistantForbidsResearch, appAssistantForbidsCoordinator, isAdaptiveResearchEligible, isUserBlocked, sanitizeTitle, buildActivePageInstruction, buildActiveRecordingInstruction, recordingStartGuidance, recordingParticipantsUpdatedReceipt, buildViewingSkillBlock, resolveStickyChannelId, isAppSurface, attachUserVisibleContext, settleInlineToolApproval, buildAttachedRecordingContext, buildUnscopedFileAttachmentInstruction, mayOfferWorkspaceChatHandoff, turnInputAdmission, SSE_KEEPALIVE_INTERVAL_MS, filterBrainSurfaceTools } from '../chat.js'
 import { createUpdateViewedSkillTool, workspaceSkillRevision } from '../../skills/update-viewed-skill-tool.js'
 import { policyFor } from '../../session-kind.js'
 import type { ConfirmationResolver } from '@use-brian/agent-runtime/mcp/types.js'
@@ -147,6 +147,7 @@ describe('[COMP:api/chat-route] staged recording context', () => {
     expect(context).toContain('uploaded and staged; processing has NOT started')
     expect(context).toContain('Uploading is NOT consent')
     expect(context).toContain('Ask what outcome the user wants')
+    expect(context).toContain('authorizes first transcription immediately')
     expect(context).toContain('estimated processing cost 2 credits')
     expect(context).not.toContain('transcribing in the background')
   })
@@ -567,10 +568,28 @@ describe('[COMP:api/chat-route] buildActivePageInstruction', () => {
 
 describe('[COMP:api/chat-route] active recording speaker mutation', () => {
   it('steers speaker assertions to recording metadata rather than a doc edit', () => {
-    const out = buildActiveRecordingInstruction('rec-1')
+    const out = buildActiveRecordingInstruction('rec-1', true)
     expect(out).toContain('`assignRecordingSpeakers`')
     expect(out).toContain('`listContacts` / `saveContact`')
     expect(out).toContain('Do NOT add speaker assignments to the page prose')
+  })
+
+  it('refreshes a linked Page after a confirmed transcription start and ignores a quote or unrelated tool', () => {
+    const out = buildActiveRecordingInstruction('rec-1', false)
+    expect(out).toContain('id=rec-1')
+    expect(out).not.toContain('assignRecordingSpeakers')
+    expect(recordingStartGuidance([], true)).toContain('startTranscription: true')
+    expect(recordingStartGuidance([], false)).toBeNull()
+    expect(recordingStartGuidance([{ role: 'assistant', content: [
+      { type: 'tool_use', name: 'reprocessRecording', id: 'quote', input: { recordingId: 'rec-1' } },
+    ] }], false)).toContain('startTranscription: true')
+    const receipt = { name: 'reprocessRecording', content: JSON.stringify({
+      kind: 'recording_transcription_queued', recordingId: 'rec-1', status: 'queued',
+    }) }
+    expect(recordingParticipantsUpdatedReceipt(receipt)).toEqual({ recordingId: 'rec-1' })
+    expect(recordingParticipantsUpdatedReceipt({ ...receipt, isError: true })).toBeNull()
+    expect(recordingParticipantsUpdatedReceipt({ ...receipt, name: 'assignRecordingSpeakers' })).toBeNull()
+    expect(recordingParticipantsUpdatedReceipt({ ...receipt, content: 'CONFIRMATION REQUIRED' })).toBeNull()
   })
 
   it('accepts only a successful typed assignment receipt for client invalidation', () => {

@@ -37,6 +37,47 @@ describe('[COMP:recordings/recording-jobs-store] recording job queue', () => {
     expect(res).toEqual({ enqueued: false, jobId: null })
   })
 
+  it('queues a staged recording once and never resets a completed or unavailable source', async () => {
+    const { PGlite } = await import('@electric-sql/pglite')
+    const db = new PGlite()
+    const input = {
+      recordingId: '00000000-0000-4000-8000-000000000001',
+      workspaceId: '00000000-0000-4000-8000-000000000002',
+      actingUserId: '00000000-0000-4000-8000-000000000003',
+      firstTranscription: true,
+    }
+    try {
+      await db.exec(`
+        CREATE TABLE recordings (
+          id uuid PRIMARY KEY, workspace_id uuid, status text, duration_ms bigint, gcs_key text,
+          transcript_file_id uuid, valid_to timestamptz, retracted_at timestamptz,
+          scope_held boolean DEFAULT false, updated_at timestamptz
+        );
+        CREATE TABLE recording_jobs (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(), recording_id uuid, workspace_id uuid,
+          acting_user_id uuid, blueprint_slug text, parent_page_id uuid, status text DEFAULT 'pending'
+        );
+        CREATE UNIQUE INDEX active_jobs ON recording_jobs(recording_id) WHERE status IN ('pending','processing');
+      `)
+      await db.query("INSERT INTO recordings (id, workspace_id, status, gcs_key) VALUES ($1,$2,'awaiting_upload','key')",
+        [input.recordingId, input.workspaceId])
+      mockQuery.mockImplementation(async (sql, values) => await db.query(sql, values) as never)
+      expect((await enqueueRecordingJob(input)).enqueued).toBe(false)
+      await db.exec('UPDATE recordings SET duration_ms = 300000')
+      const results = await Promise.all([enqueueRecordingJob(input), enqueueRecordingJob(input)])
+      expect(results.filter(r => r.enqueued)).toHaveLength(1)
+      expect((await db.query('SELECT status FROM recordings')).rows).toEqual([{ status: 'queued' }])
+      expect((await db.query('SELECT acting_user_id, blueprint_slug FROM recording_jobs')).rows)
+        .toEqual([{ acting_user_id: input.actingUserId, blueprint_slug: null }])
+      await db.exec("UPDATE recording_jobs SET status='done'; UPDATE recordings SET status='awaiting_upload'")
+      expect((await enqueueRecordingJob(input)).enqueued).toBe(false)
+      expect((await db.query('SELECT status FROM recordings')).rows).toEqual([{ status: 'awaiting_upload' }])
+    } finally {
+      mockQuery.mockReset()
+      await db.close()
+    }
+  }, 15000)
+
   it('resolves a starter name to the installed UUID before persisting a job', async () => {
     const id = '00000000-0000-4000-8000-000000000009'
     templateMocks.list.mockResolvedValue([{ id, workspaceId: 'ws-1', name: 'Meeting notes', extraction: { fields: [], capture: [] } }])

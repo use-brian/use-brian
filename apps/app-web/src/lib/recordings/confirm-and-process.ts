@@ -1,18 +1,12 @@
 "use client";
 
 /**
- * The recording pre-flight, in one place: estimate → cost + blueprint +
- * destination confirmation → process (automatic for recorder captures). [COMP:recordings/confirm-and-process]
+ * Shared recording pre-flight. [COMP:recordings/confirm-and-process]
  *
- * Recorder Stop / recovery Save skips the popup, retaining the cheap probe
- * and server processing guards. Other surfaces share the confirmation picker.
- * Every surface that spends a transcription runs THIS, so the pre-flight
- * invariant (docs/architecture/engine/preflight-confirmation.md) has exactly
- * one implementation to be right. Two callers today: `useRecordingUpload.run`,
- * which uploads bytes first, and the brain drawer's "Re-ingest to brain" on a
- * stored audio/video file, which has no upload to do because the bytes are
- * already filed. Writing the dialog a second time for the second caller is how
- * a cost quote and a blueprint picker drift apart.
+ * Transcribe requests a first transcript directly. Recorder Stop and recovery
+ * Save also authorize processing and can apply the workspace default brief.
+ * Other callers review cost, blueprint and destination before queueing.
+ * Every path keeps the server duration probe and duplicate guard.
  *
  * It deliberately does not own the upload, the page link, or the inline status
  * copy - those differ per surface. It owns the part that must not differ.
@@ -62,8 +56,8 @@ export type ConfirmProcessInput = {
   pinnedPage?: boolean;
   /** Live-capture fell back to assembling its persisted windows. */
   assembled?: boolean;
-  /** Recorder Stop / recovery Save already authorizes first-run processing. */
-  automatic?: boolean;
+  /** True for recorder captures. An explicit Transcribe action skips brief generation. */
+  automatic?: boolean | "transcript-only";
   session?: PinnedOfflineSession;
   /**
    * A processing run already COMPLETED. The confirm then has to say that a
@@ -103,10 +97,9 @@ export async function confirmAndProcessRecording(
 
   if (input.automatic) {
     // Retain the server's duration, credit and duplicate-processing guards.
-    // No picker/setup request may prevent a stopped capture from transcribing.
     input.onStage?.("estimate");
     await (input.session ? estimateRecording(recordingId, input.session) : estimateRecording(recordingId));
-    const workspaceDefault = input.pinnedPage
+    const workspaceDefault = input.pinnedPage || input.automatic === "transcript-only"
       ? null
       : await getWorkspaceDefaultBlueprint(workspaceId)
           .then((ws) => ws?.defaultRecordingBlueprintId ?? null)

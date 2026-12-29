@@ -59,6 +59,19 @@ describe('[COMP:api/doc-files] Doc-block media routes', () => {
     expect(params.mime).toBe('image/png')
   })
 
+  it('returns JSON 413 at the multipart size limit before storing any files', async () => {
+    const deps = makeDeps()
+    const app = createTestApp('/api/doc-files', docFilesRoutes(deps), { userId: 'u_1' })
+    const res = await request(app)
+      .post('/api/doc-files/ws_1/upload')
+      .attach('files', Buffer.from('hello'), 'note.txt')
+      .attach('files', Buffer.alloc(20 * 1024 * 1024), { filename: 'meeting.mp3', contentType: 'audio/mpeg' })
+
+    expect(res.status).toBe(413)
+    expect(res.body.error).toBe('file_too_large')
+    expect(deps.filesApi.writeBytes).not.toHaveBeenCalled()
+  })
+
   it('rejects a non-member upload with 403 and never writes', async () => {
     const deps = makeDeps({ membership: vi.fn().mockResolvedValue(null) })
     const app = createTestApp('/api/doc-files', docFilesRoutes(deps), { userId: 'u_outsider' })
@@ -83,6 +96,7 @@ describe('[COMP:api/doc-files] Doc-block media routes', () => {
       })
 
     expect(res.status).toBe(200)
+    expect(res.body.files[0].code).toBe('unsupported_type')
     expect(res.body.files[0].error).toMatch(/Unsupported file type/)
     expect(deps.filesApi.writeBytes).not.toHaveBeenCalled()
   })

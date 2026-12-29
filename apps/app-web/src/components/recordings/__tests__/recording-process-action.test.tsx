@@ -16,16 +16,24 @@ describe('[COMP:app-web/recording-chrome] transcription and recovery action', ()
  let root: Root, el: HTMLDivElement;
  beforeEach(() => { recover.mockReset(); process.mockReset().mockResolvedValue({ outcome: 'queued' }); el = document.createElement('div'); document.body.append(el); root = createRoot(el); });
  afterEach(() => { act(() => root.unmount()); el.remove(); });
- async function render(recovery = false) {
-  await act(async () => root.render(<RecordingProcessAction workspaceId="ws" recordingId="old" mime="audio/webm"
+ async function render(recovery = false, retry = false) {
+  await act(async () => root.render(<RecordingProcessAction workspaceId="ws" recordingId="old" mime="audio/webm" retry={retry}
    recovery={recovery ? { recordingId: 'old', replacementId: null, title: 'Memo', mime: 'audio/webm' } : null} />));
  }
- it('starts normal processing through the shared confirmation flow', async () => {
+ it('queues the first transcript with one click and no extra brief', async () => {
   await render(); expect(el.textContent).toContain('Transcribe');
-  await act(async () => el.querySelector('button')!.click());
+  await act(async () => { el.querySelector('button')!.click(); el.querySelector('button')!.click(); });
+  expect(process).toHaveBeenCalledTimes(1);
   expect(recover).not.toHaveBeenCalled();
-  expect(process).toHaveBeenCalledWith(expect.objectContaining({ recordingId: 'old', workspaceId: 'ws' }));
+  expect(process).toHaveBeenCalledWith(expect.objectContaining({ recordingId: 'old', workspaceId: 'ws', automatic: 'transcript-only' }));
   expect(el.querySelector('[role="status"]')?.textContent).toBe('Queued');
+ });
+ it('keeps the shared confirmation step when retrying a failed recording', async () => {
+  await render(false, true);
+  expect(el.textContent).toContain('Retry transcription');
+  await act(async () => el.querySelector('button')!.click());
+  expect(process).toHaveBeenCalledOnce();
+  expect(process.mock.calls[0]![0].automatic).toBeFalsy();
  });
  it('prepares once, confirms the replacement and prevents duplicate clicks while pending', async () => {
   let finish!: (value: unknown) => void;
@@ -36,6 +44,7 @@ describe('[COMP:app-web/recording-chrome] transcription and recovery action', ()
   expect(el.querySelector('button')!.disabled).toBe(true);
   await act(async () => finish({ replacementId: 'fresh' }));
   expect(process).toHaveBeenCalledWith(expect.objectContaining({ recordingId: 'fresh' }));
+  expect(process.mock.calls[0]![0].automatic).toBeFalsy();
  });
  it('does not claim queue success when confirmation is cancelled', async () => {
   process.mockResolvedValue({ outcome: 'cancelled' }); recover.mockResolvedValue({ replacementId: 'fresh' });

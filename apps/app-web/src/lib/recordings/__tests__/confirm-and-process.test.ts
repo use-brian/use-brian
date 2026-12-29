@@ -61,6 +61,22 @@ describe("[COMP:recordings/confirm-and-process] recording pre-flight", () => {
     expect(mocks.createCustomPageTemplate).not.toHaveBeenCalled();
   });
 
+  it("starts an explicit transcription without a dialog, default blueprint or duplicate override", async () => {
+    mocks.getWorkspaceDefaultBlueprint.mockResolvedValue({ defaultRecordingBlueprintId: "blueprint-1" });
+    const stages: string[] = [];
+    const out = await confirmAndProcessRecording({
+      ...input, automatic: "transcript-only", onStage: (stage) => stages.push(stage),
+    });
+    expect(out.outcome).toBe("queued");
+    expect(stages).toEqual(["estimate", "process"]);
+    expect(mocks.estimateRecording).toHaveBeenCalledWith("rec-1");
+    expect(mocks.processRecording).toHaveBeenCalledWith("rec-1", undefined, null, undefined);
+    expect(mocks.getWorkspaceDefaultBlueprint).not.toHaveBeenCalled();
+    expect(mocks.confirmDialog).not.toHaveBeenCalled();
+    expect(mocks.listCustomPageTemplates).not.toHaveBeenCalled();
+    expect(mocks.listViews).not.toHaveBeenCalled();
+  });
+
   it("automatically finalizes a pinned assembled meeting without creating a second brief", async () => {
     mocks.getWorkspaceDefaultBlueprint.mockResolvedValue({ defaultRecordingBlueprintId: "blueprint-1" });
     await confirmAndProcessRecording({ ...input, automatic: true, pinnedPage: true, assembled: true });

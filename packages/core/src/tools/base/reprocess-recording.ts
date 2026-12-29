@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { buildTool } from '@use-brian/agent-runtime/tools/types.js'
+import { isAttendedTurn, toolTransport } from '@use-brian/agent-runtime/tools/capability-gate.js'
+import { buildTool, type ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import { toolFailure } from '@use-brian/agent-runtime/tools/tool-failure.js'
 
 /**
@@ -9,12 +10,9 @@ import { toolFailure } from '@use-brian/agent-runtime/tools/tool-failure.js'
  * upload flow and `confirmRecordingProcessing` enqueue through. No parallel
  * mechanism (see docs/architecture/media/transcription.md §"Re-processing").
  *
- * Consent guard (the invariant): an uploaded recording is never silently
- * processed, and a completed one is never silently re-processed. The first
- * call returns purpose/cost context and instructs the model to ask the user;
- * only explicit `confirm: true` after agreement enqueues. An in-flight job is
- * a no-op (queue-level idempotency). The duration surcharge is idempotent per
- * recording, so a re-run never double-bills credits.
+ * An explicit web request starts the first transcription without a brief.
+ * Asking for an estimate, choosing a blueprint and repeating a completed run
+ * remain distinct from that first start.
  *
  * [COMP:recordings/reprocess-recording-tool]
  */
@@ -26,9 +24,11 @@ export type ReprocessRecordingDeps = {
   getRecording: (
     actorUserId: string,
     recordingId: string,
+    context: ToolContext,
   ) => Promise<{
     id: string
     workspaceId: string
+    status: string
     sourceKind: string
     sourceRef: Record<string, unknown> | null
     durationMs?: number | null
@@ -40,6 +40,7 @@ export type ReprocessRecordingDeps = {
     recordingId: string
     workspaceId: string
     actingUserId: string
+    firstTranscription?: boolean
     blueprintSlug?: string | null
   }) => Promise<{ enqueued: boolean; jobId: string | null }>
   /** Hosted credit quote; absent in OSS/self-hosted. */
@@ -51,11 +52,16 @@ export function createReprocessRecordingTool(deps: ReprocessRecordingDeps) {
     name: 'reprocessRecording',
     description:
       'Process or re-process a recording whose audio is already stored. Uploading is NOT consent to transcribe. ' +
-      'First clarify the desired outcome and blueprint, then call without confirm to obtain the confirmation wording. ' +
+      'For an explicit web chat request to transcribe or process identified staged recordings, call immediately ' +
+      'with startTranscription: true for each recording. No blueprint, additional confirmation or discovery is needed when IDs are known. ' +
+      'For a quote only, omit both flags. For a brief or deliberate repeat, obtain confirmation first. ' +
       'Call with confirm: true only after the user explicitly agrees. Re-processing re-transcribes at model cost and ' +
       're-files the transcript; the duration surcharge is not charged again.',
     inputSchema: z.object({
       recordingId: z.string().describe('The recording (Episode) id.'),
+      startTranscription: z.boolean().optional().describe(
+        'Only for an explicit user request for first transcription in web chat. Omit confirm and blueprintSlug.',
+      ),
       blueprintSlug: z
         .string()
         .trim()
@@ -82,9 +88,15 @@ export function createReprocessRecordingTool(deps: ReprocessRecordingDeps) {
         }
       }
 
+      const direct = input.startTranscription === true
+      if (direct && (!context.userMessageText?.trim() || !isAttendedTurn(context) || toolTransport(context) !== 'web' ||
+          context.programmaticPrincipal || input.confirm || input.blueprintSlug)) {
+        return { isError: true, data: 'Direct transcription is only for a first transcription requested in web chat, without a blueprint or repeat confirmation.' }
+      }
+
       let rec: Awaited<ReturnType<ReprocessRecordingDeps['getRecording']>>
       try {
-        rec = await deps.getRecording(context.userId, input.recordingId)
+        rec = await deps.getRecording(context.userId, input.recordingId, context)
       } catch (err) {
         return toolFailure(err, {
           tool: 'reprocessRecording',
@@ -147,9 +159,18 @@ export function createReprocessRecordingTool(deps: ReprocessRecordingDeps) {
             'Nothing was processed. This check is what stops a silent duplicate re-transcription, so do not skip it by passing confirm: true.',
         })
       }
-      // The consent gate applies to first processing too: an upload is a
-      // reversible storage action, never implied permission to transcribe.
-      if (input.confirm !== true) {
+      if (direct && !alreadyProcessed) {
+        if (rec.status === 'queued' || rec.status === 'processing') {
+          return { data: { kind: 'recording_in_progress', recordingId: rec.id, status: rec.status } }
+        }
+        if (rec.status === 'processed') {
+          return { data: 'This recording is already transcribed. No repeat run was started.' }
+        }
+        if (rec.status !== 'awaiting_upload' || !rec.durationMs || rec.durationMs <= 0) {
+          return { isError: true, data: 'This recording is not ready for first transcription. Check its upload or recovery status before proceeding.' }
+        }
+      }
+      if (!input.confirm && (!direct || alreadyProcessed)) {
         const name = sref.fileName ?? 'This recording'
         const durationSeconds = rec.durationMs == null
           ? null
@@ -160,6 +181,14 @@ export function createReprocessRecordingTool(deps: ReprocessRecordingDeps) {
         const credits = durationSeconds == null || !deps.surchargeCredits
           ? ''
           : ` Estimated processing cost: ${deps.surchargeCredits(durationSeconds)} credits.`
+        if (!alreadyProcessed && !input.blueprintSlug && rec.status === 'awaiting_upload' &&
+            isAttendedTurn(context) && toolTransport(context) === 'web' && !context.programmaticPrincipal) {
+          return {
+            data: `${name} is uploaded. Transcription has not started.${duration}${credits} ` +
+              'If the user explicitly requested transcription or processing, call again with startTranscription: true without asking again. ' +
+              'A request for an estimate alone does not authorize processing.',
+          }
+        }
         return {
           data: alreadyProcessed
             ? `CONFIRMATION REQUIRED — ${name} already completed a processing run.${duration}${credits} ` +
@@ -179,6 +208,7 @@ export function createReprocessRecordingTool(deps: ReprocessRecordingDeps) {
           workspaceId: rec.workspaceId,
           actingUserId: context.userId,
           blueprintSlug: input.blueprintSlug?.trim() || null,
+          ...(direct ? { firstTranscription: true } : {}),
         }))
       } catch (err) {
         return toolFailure(err, {
@@ -189,6 +219,10 @@ export function createReprocessRecordingTool(deps: ReprocessRecordingDeps) {
           next:
             'Processing did NOT start and no credits were spent. The user has already consented, so the same call can be repeated once the cause is fixed — do not ask them again.',
         })
+      }
+      if (direct) {
+        if (!enqueued) return { data: 'The recording state changed. Check its current status before reporting progress. No new job was started.' }
+        return { data: { kind: 'recording_transcription_queued', recordingId: rec.id, status: 'queued' } }
       }
       if (!enqueued) {
         return { data: 'That recording is already being processed — no new run was started.' }
