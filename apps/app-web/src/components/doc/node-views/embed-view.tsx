@@ -14,7 +14,7 @@
  * embed only adds the view-config chrome (search / filter / sort / group /
  * properties) above a table and re-resolves the binding after a server
  * mutation (`onDataMutated`). For pointer events to actually reach the widget,
- * the node-view is registered with `stopEvent: () => true` (see
+ * the node-view is registered with `stopEvent` (see
  * `doc-schema.ts`) — otherwise ProseMirror captures clicks as an atom
  * NodeSelection and the whole thing is read-only.
  *
@@ -629,7 +629,7 @@ function renderEmbed(
         />
       );
     case "image":
-      return <ImageEmbed block={block} updateBlock={updateBlock} />;
+      return <ImageEmbed block={block} editable={editable} updateBlock={updateBlock} />;
     case "file":
       return <FileEmbed block={block} editable={editable} updateBlock={updateBlock} />;
     case "child_page":
@@ -739,8 +739,7 @@ export function DiagramEmbed({
  * Inline Mermaid source editor — a monospace textarea with Update / Cancel.
  * Read-only ("View source") when the page isn't editable: the textarea locks
  * and only a Close action returns to the render. Cmd/Ctrl+Enter commits, Esc
- * cancels. The embed node-view sets `stopEvent: () => true`, so these keys never
- * reach ProseMirror.
+ * cancels. The embed node-view keeps these keys out of ProseMirror.
  */
 function DiagramSourceEditor({
   code,
@@ -818,14 +817,17 @@ function DiagramSourceEditor({
  */
 function ImageEmbed({
   block,
+  editable,
   updateBlock,
 }: {
   block: ImageBlock;
+  editable: boolean;
   updateBlock: (next: Block) => void;
 }) {
   const { workspaceId } = useWorkspaceContext();
   return (
     <BlockImage
+      readOnly={!editable}
       block={block}
       blockId={block.id}
       workspaceId={workspaceId}

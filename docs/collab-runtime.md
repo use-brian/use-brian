@@ -95,6 +95,15 @@ Next's compiled-config loader cannot resolve sibling helpers. Its resolver is
 therefore self-contained; the browser harness evaluates the actual config with
 dotenv disabled and asserts parity with the Vite helper before launching.
 
+## Page image previews
+
+The editor uploads pasted or dropped images even if their blocks start offscreen.
+Only previews near the viewport subscribe to authenticated media reads and
+renewals. Native lazy loading alone cannot defer the request that creates a blob
+URL. When a preview scrolls away, its frame keeps the measured aspect ratio and
+the shared cache retains ownership of the URL until expiry or invalidation.
+A failed read can be retried without uploading the image again.
+
 ## Verification
 
 ### Server Awareness Lifetime

@@ -202,6 +202,29 @@ describe("[COMP:app-web/drag-handle] long-press opens the block menu", () => {
     expect(grip.style.visibility).toBe("visible");
   });
 
+  it("keeps the menu on the image when a long press lands just before the next paragraph", () => {
+    mountTouchable();
+    const { view, commands } = editor!;
+    act(() => {
+      commands.setContent({
+        type: "doc",
+        content: [
+          { type: "embed", attrs: { block: JSON.stringify({ kind: "image", id: "photo" }) } },
+          { type: "paragraph" },
+        ],
+      });
+    });
+    view.posAtCoords = () => ({ pos: 1, inside: 0 });
+    const release = touch("touchend", 20, 20);
+    act(() => {
+      view.dom.dispatchEvent(touch("touchstart", 20, 20));
+      vi.advanceTimersByTime(450);
+      view.dom.dispatchEvent(release);
+    });
+    expect(view.nodeDOM(0)).toBe(document.querySelector(".doc-block-selected"));
+    expect(release.defaultPrevented).toBe(true);
+  });
+
   it("a finger that travels past the slop is a scroll, not a press", () => {
     mountTouchable();
     const dom = editor!.view.dom;
