@@ -67,18 +67,25 @@ export function BlockImage({ block, workspaceId, readOnly, onChange }: Props) {
 
   return (
     <figure className="w-full">
-      {url ? (
-        <img
-          src={url}
-          alt={block.alt ?? block.ref.name}
-          loading="lazy"
-          className="block w-full rounded-md border border-border bg-background object-contain"
-        />
-      ) : (
-        <div className="flex w-full items-center justify-center rounded-md border border-dashed border-border bg-muted/20 px-4 py-12 text-sm text-muted-foreground">
-          {t.mediaBlock.previewUnavailable}
-        </div>
-      )}
+      <div
+        data-drag-handle={readOnly ? undefined : "image"}
+        draggable={!readOnly}
+        className={readOnly ? undefined : "cursor-grab select-none active:cursor-grabbing"}
+      >
+        {url ? (
+          <img
+            src={url}
+            alt={block.alt ?? block.ref.name}
+            draggable={false}
+            loading="lazy"
+            className="block w-full rounded-md border border-border bg-background object-contain"
+          />
+        ) : (
+          <div className="flex w-full items-center justify-center rounded-md border border-dashed border-border bg-muted/20 px-4 py-12 text-sm text-muted-foreground">
+            {t.mediaBlock.previewUnavailable}
+          </div>
+        )}
+      </div>
       {(block.caption !== undefined || !readOnly) && (
         <figcaption className="mt-1">
           {readOnly ? (

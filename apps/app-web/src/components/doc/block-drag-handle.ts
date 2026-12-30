@@ -730,6 +730,7 @@ export function createBlockDragHandlePlugin({
   // Long-press tracking (touch only). `touchAnchor` is the finger-down point;
   // the timer fires the block menu unless the finger travels or lifts first.
   let longPressTimer: ReturnType<typeof setTimeout> | null = null;
+  let longPressOpened = false;
   let touchAnchor: { x: number; y: number } | null = null;
   // The last pointer type seen on the editor, so a `contextmenu` raised by a
   // touch long-press (Android) can be told apart from a right-click.
@@ -870,7 +871,12 @@ export function createBlockDragHandlePlugin({
   ): { target: DragTarget; dom: HTMLElement } | null => {
     const coords = view.posAtCoords({ left: x, top: y });
     if (!coords) return null;
-    const target = blockTargetAtPos(view.state.doc, coords.pos);
+    // On the lower half of an image, pos is the insertion point AFTER it.
+    // inside still identifies the actual atom under the finger.
+    const inside = coords.inside >= 0 ? view.state.doc.nodeAt(coords.inside) : null;
+    const target = inside?.type.name === "embed"
+      ? { node: inside, pos: coords.inside }
+      : blockTargetAtPos(view.state.doc, coords.pos);
     if (!target) return null;
     const dom = view.nodeDOM(target.pos);
     if (!(dom instanceof HTMLElement) || !hasLayoutBox(dom)) return null;
@@ -878,6 +884,7 @@ export function createBlockDragHandlePlugin({
   };
 
   const cancelLongPress = () => {
+    longPressOpened = false;
     if (longPressTimer !== null) {
       clearTimeout(longPressTimer);
       longPressTimer = null;
@@ -894,6 +901,7 @@ export function createBlockDragHandlePlugin({
     const hit = targetAtPoint(view, x, y);
     if (!hit) return;
     revealGrip(view, hit.target, hit.dom);
+    longPressOpened = !!onLongPress;
     onLongPress?.();
   };
 
@@ -1347,7 +1355,9 @@ export function createBlockDragHandlePlugin({
           }
           return false;
         },
-        touchend() {
+        touchend(_view, event) {
+          // A synthetic mousedown on release would dismiss the menu again.
+          if (longPressOpened && event.cancelable) event.preventDefault();
           cancelLongPress();
           return false;
         },

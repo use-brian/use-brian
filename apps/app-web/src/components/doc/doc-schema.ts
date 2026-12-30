@@ -61,21 +61,17 @@ export function browserDocExtensions(opts?: {
     .map((ext) => {
       switch (ext.name) {
         case "embed":
-          // The embed wraps a fully-interactive A2UI widget (inline cell
-          // editors, filter/sort/group, add-row, board card DnD). Two
-          // editor-behaviour overrides let that widget own its pointer events:
-          //   - `stopEvent: () => true` — ProseMirror ignores every event
-          //     inside the node-view, so a click lands on the cell editor
-          //     instead of being captured as an atom NodeSelection (the
-          //     "select the whole block" teal ring that made it un-editable).
-          //   - `draggable: false` — no native HTML5 block-drag stealing
-          //     mousedowns from the widget's own row controls.
-          // Neither touches the synced node spec (type/attrs/content), so the
-          // Yjs server's derived schema stays byte-for-byte identical.
+          // Widgets own their controls and internal drags. Only an image
+          // preview opts into Tiptap's node drag and the touch block menu.
           return ext.extend({
             draggable: false,
             addNodeView: () =>
-              ReactNodeViewRenderer(EmbedView, { stopEvent: () => true }),
+              ReactNodeViewRenderer(EmbedView, {
+                stopEvent: ({ event }) => {
+                  if (!/^(drag|drop|touch|pointerdown|contextmenu|mousemove)/.test(event.type)) return true;
+                  return !(event.target instanceof Element && event.target.closest('[data-drag-handle="image"]'));
+                },
+              }),
           });
         case "taskItem":
           // Tiptap applies DocAttrs on mount, but its update only syncs the
