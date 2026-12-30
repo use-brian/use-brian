@@ -94,7 +94,10 @@ describe("[COMP:app-web/image-embed] Durable image/file embed render", () => {
     const preview = container.querySelector<HTMLElement>("figure [draggable=true]")!;
     expect(preview).not.toBeNull();
     if (available) expect(preview.querySelector("img")?.draggable).toBe(false);
-    else expect(preview.textContent).toBe(en.docPage.mediaBlock.previewUnavailable);
+    else {
+      expect(preview.querySelector('[role="status"]')?.textContent).toBe(en.docPage.mediaBlock.previewUnavailable);
+      expect(preview.querySelector("button")?.textContent).toBe(en.docPage.mediaBlock.retryPreview);
+    }
     expect(container.querySelector("figcaption input")!.closest("[draggable=true]")).toBeNull();
 
     // jsdom has neither layout nor DataTransfer. Let the real node view
