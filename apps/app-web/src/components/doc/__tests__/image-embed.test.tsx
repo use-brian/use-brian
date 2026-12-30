@@ -35,7 +35,7 @@ describe("[COMP:app-web/image-embed] Durable image/file embed render", () => {
 
   afterEach(() => {
     act(() => root.unmount());
-    container.remove();resetSurfaceCache();vi.unstubAllGlobals();
+    container.remove();resetSurfaceCache();vi.useRealTimers();vi.unstubAllGlobals();
   });
 
   function mount(node: React.ReactNode) {
@@ -169,6 +169,96 @@ describe("[COMP:app-web/image-embed] Durable image/file embed render", () => {
       blob: async () => new Blob(["fixture"], { type: mime }),
     };
   }
+
+  describe("[COMP:app-web/block-image] Page image previews", () => {
+    function images(count: number) {
+      return Array.from({ length: count }, (_, i) => (
+        <BlockImage key={i} blockId={`b${i}`} workspaceId="ws_1" readOnly
+          block={{ kind: "image", id: `b${i}`, ref: { ...wsRef, path: `wf_${i}` } }} />
+      ));
+    }
+
+    it("only reads nearby images on a long Page and stops renewing them after scrolling away", async () => {
+      vi.useFakeTimers();
+      const observed = new Map<Element, (near: boolean) => void>();
+      vi.stubGlobal("IntersectionObserver", class {
+        private target?: Element;
+        constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {}
+        observe(target: Element) {
+          this.target = target;
+          observed.set(target, isIntersecting => this.callback([{ isIntersecting }]));
+        }
+        disconnect() { if (this.target) observed.delete(this.target); }
+      });
+      mockAuthFetch.mockResolvedValue(mediaResponse("image/png"));
+      mount(images(40));
+      expect(mockAuthFetch).not.toHaveBeenCalled();
+      expect(container.textContent).not.toContain(en.docPage.mediaBlock.previewUnavailable);
+      const near = [...observed.values()];
+      expect(near).toHaveLength(40);
+      await act(async () => { near.forEach((update, index) => update(index < 2)); });
+      expect(mockAuthFetch).toHaveBeenCalledTimes(2);
+      expect(container.querySelectorAll("img")).toHaveLength(2);
+
+      const first = container.querySelector("img")!;
+      const frame = first.parentElement!;
+      Object.defineProperties(first, { naturalWidth: { value: 600 }, naturalHeight: { value: 1200 } });
+      act(() => { first.dispatchEvent(new Event("load")); });
+      await act(async () => {
+        near[0]!(false);
+        near[1]!(false);
+        near[20]!(true);
+        await vi.advanceTimersByTimeAsync(50);
+        near[20]!(false);
+        near[39]!(true);
+        await vi.advanceTimersByTimeAsync(120);
+      });
+      expect(frame.style.aspectRatio).toBe("0.5 / 1");
+      expect(mockAuthFetch).toHaveBeenCalledTimes(3);
+      await act(async () => vi.advanceTimersByTimeAsync(30_001));
+      expect(mockAuthFetch).toHaveBeenCalledTimes(4);
+      expect(mockAuthFetch).toHaveBeenLastCalledWith(expect.stringContaining("/wf_39?"), { cache: "no-store" });
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:fixture/image/png");
+      await act(async () => {
+        near[0]!(true);
+        await vi.advanceTimersByTimeAsync(120);
+      });
+      expect(mockAuthFetch).toHaveBeenLastCalledWith(expect.stringContaining("/wf_0?"), { cache: "no-store" });
+      expect(container.querySelectorAll("img")).toHaveLength(2);
+    });
+
+    it("bounds transient retries and recovers when back online", async () => {
+      vi.useFakeTimers();
+      mockAuthFetch.mockResolvedValueOnce({ ok: false, status: 503 })
+        .mockRejectedValueOnce(new TypeError("offline"))
+        .mockResolvedValueOnce(mediaResponse("image/png"));
+      mount(images(1));
+      await act(async () => {});
+      await act(async () => vi.advanceTimersByTimeAsync(2000));
+      await act(async () => vi.advanceTimersByTimeAsync(10_000));
+      expect(mockAuthFetch).toHaveBeenCalledTimes(2);
+      expect(container.querySelector("img")).toBeNull();
+      await act(async () => { window.dispatchEvent(new Event("online")); });
+      expect(container.querySelector("img")?.src).toBe("blob:fixture/image/png");
+    });
+
+    it("does not report a pending read as unavailable and only retries a denial on request", async () => {
+      vi.useFakeTimers();
+      mockAuthFetch.mockResolvedValueOnce({ ok: false, status: 403 }).mockResolvedValueOnce(mediaResponse("image/png"));
+      mount(images(1));
+      expect(container.textContent).not.toContain(en.docPage.mediaBlock.previewUnavailable);
+      await act(async () => {});
+      await act(async () => vi.advanceTimersByTimeAsync(10_000));
+      expect(mockAuthFetch).toHaveBeenCalledTimes(1);
+      expect(container.querySelector("img")).toBeNull();
+      expect(container.textContent).toContain(en.docPage.mediaBlock.previewUnavailable);
+      const retry = container.querySelector("button");
+      expect(retry?.textContent).toBe(en.docPage.mediaBlock.retryPreview);
+      await act(async () => retry!.click());
+      expect(container.querySelector("img")?.src).toBe("blob:fixture/image/png");
+      expect(mockAuthFetch).toHaveBeenCalledTimes(2);
+    });
+  });
 
   async function mountFile(name: string, mime: string, bucket = "workspace_files") {
     const onChange = vi.fn();
