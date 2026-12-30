@@ -18,12 +18,23 @@ export type FileRef = {
   name: string;
 };
 
+class MediaHttpError extends Error {
+  constructor(readonly status: number) {
+    super(`doc file fetch failed: HTTP ${status}`);
+  }
+}
+
+/** Only retry transport/server failures, not denied or invalid admissions. */
+export function isTransientMediaError(error: unknown): boolean {
+  return error instanceof TypeError || (error instanceof MediaHttpError && error.status >= 500);
+}
+
 /** One admission for bytes and their lifetime, including the body transfer. */
 async function readMedia(url: string) {
   const started = performance.now();
   try {
     const res = await authFetch(url, { cache: 'no-store' });
-    if (!res.ok) throw new Error(`doc file fetch failed: HTTP ${res.status}`);
+    if (!res.ok) throw new MediaHttpError(res.status);
     const header = res.headers.get('X-Brian-Media-Valid-For-Ms');
     const validForMs = header === null ? NaN : Number(header);
     if (!Number.isFinite(validForMs) || validForMs <= 0) throw new Error('media_lifetime_missing_or_expired');
