@@ -51,11 +51,8 @@ commit rights are not the price of a good patch.
 2. Keep PRs focused. One logical change per PR.
 3. This is a **doc-driven** codebase. When you change behavior, update the
    relevant spec in the same PR.
-4. Run the test + smoke checks before pushing:
-   ```bash
-   pnpm test
-   pnpm smoke
-   ```
+4. Run the checks for the [Go API and TypeScript frontend](#local-checks)
+   before pushing.
 5. Use [Conventional Commits](https://www.conventionalcommits.org/) for commit
    messages.
 6. Never put real-world data in tests, fixtures, or examples: no real names,
@@ -65,45 +62,23 @@ commit rights are not the price of a good patch.
    identically, and this is a public repo: a real value publishes someone's
    identity.
 
-### Fast feedback while editing
+### Local checks
 
-From the project root, run `pnpm check:fast --check home-dock-contract` or
-`pnpm check:fast --check teamspaces-contract` to exercise the browser SDK
-against the corresponding HTTP route. To select checks for an edit, run
-`pnpm check:fast --changed-file <path>`. Repeat `--changed-file` for each edited
-file. CI runs every check before the build with `pnpm check:fast --all`.
+Start with the [repository map](docs/development/repository.md) and the
+[frontend setup guide](docs/development/project-setup.md). From the repository
+root, run the following after installing the locked dependencies.
 
-Start Codex or Claude Code in this checkout with Node on your PATH. Trust the
-workspace when prompted. In Codex, review and trust the hook in `/hooks`.
-Claude Code lists the active project hook in `/hooks`. Codex patches and
-Claude Edit or Write operations on registered files run the check automatically.
-A failure gives the agent the test diagnostic and rerun command.
+```sh
+(cd backend && go vet -tags workflowlab ./... && go build ./... && go test -race ./...)
+(cd frontend && npm run check && npm run test:ui)
+(cd quality/workflow && python3 -B -m unittest discover)
+```
 
-### SQL migration size
-
-New files in `packages/api/migrations/` have a **64 KiB (65,536-byte)** limit.
-Put the SQL that changes the database in the migration. When a verifier already
-exists, reference a versioned copy instead of pasting its full text into each
-successor. The size check recognizes historical oversized files by their exact
-path and content.
-
-The 77 historical files above the limit ship together in
-`packages/api/scripts/legacy-migrations/`. The build restores them into
-`packages/api/migrations/` and verifies their checksums. To inspect them in a
-fresh checkout or downloaded source tree, run
-`node packages/api/scripts/restore-legacy-migrations.mjs` from the repository
-root. The manifest lists SHA-256, byte length, and filename in archive order.
-The archive contains the concatenated SQL bytes compressed with Brotli
-(quality 7, window 24). Add each new migration as a plain SQL file.
-
-The project editor hooks reject oversized file additions before a Codex patch
-or Claude Write runs. They also check files after edits and shell commands.
-Run `pnpm check:migration-size` to check the working tree, including generated
-SQL. The build and CI run the same check. To enable the staged-file check on a
-fresh clone, run `git config --local core.hooksPath .githooks` if you use Git's
-default hooks. If you already use custom hooks, have your pre-commit hook run
-`node scripts/hooks/check-migration-size.mjs --staged` and propagate its exit
-status.
+Set `TEST_DATABASE_URL` to a separate PostgreSQL database for the integration
+tests. Use synthetic fixtures. The [CI workflow](.github/workflows/ci.yml)
+also exercises the signed-out Outpost runtime and Chrome relay with local
+test services. The browser compatibility test checks out the extension
+source at the pinned v1 revision alongside the current checkout.
 
 ## Reporting security issues
 

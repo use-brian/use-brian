@@ -1,0 +1,35 @@
+{
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  },
+  "name": "use-brian-v2-frontend",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "setup:quality": "npm --prefix quality ci",
+    "lint": "node quality/lint.mjs",
+    "lint:strict": "node quality/lint.mjs --strict",
+    "test": "node --test quality/*.test.mjs",
+    "check": "npm run lint && npm test && npm run build",
+    "test:ui": "npm run build && node quality/browser.mjs",
+    "harness:plan": "node quality/benchmark/freeze.mjs",
+    "harness:score": "node quality/benchmark/score.mjs"
+  },
+  "private": true,
+  "dependencies": {
+    "@base-ui/react": "^1.10.0",
+    "@radix-ui/react-label": "^2.1.23",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "lucide-react": "^1.98.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-textarea-autosize": "^8.5.9",
+    "tailwind-merge": "^3.7.3"
+  }
+}

@@ -1,0 +1,222 @@
+/* Use Brian v1 defaults from packages/chat-ui/src/theme.css and app-web globals.css. */
+:root {
+  color-scheme: light;
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, 'PingFang TC', 'Microsoft JhengHei',
+    'Noto Sans TC', sans-serif;
+  --font-code: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  --radius: 12px;
+  --radius-landmark: 18%;
+  --radius-avatar: 50%;
+  --avatar-bg: color-mix(in srgb, var(--primary) 78%, #000);
+  --avatar-ink: #fff;
+  --radius-composer: 24px;
+  --chat-mascot: rgb(0 229 255 / 55%);
+  --chat-eyes: #0a1628;
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-input: 10px;
+  --radius-lg: 16px;
+  --radius-dialog: 18px;
+  --radius-frame-left: var(--radius-lg) 0 0 var(--radius-lg);
+  --radius-frame-right: 0 var(--radius-lg) var(--radius-lg) 0;
+  --shadow-dialog: #0002;
+  --shadow-node: #17141112;
+  --shadow-control: #0001;
+  --swatch-border: #8884;
+  --swatch-ink: #37352f;
+  --swatch-mid: #aaa9a6;
+  --swatch-paper: #fff;
+  --background: #fff;
+  --foreground: #37352f;
+  --card: #fff;
+  --popover: #fff;
+  --primary: #2383e2;
+  --secondary: #f1f1ef;
+  --muted: #f7f6f3;
+  /* Preserve contrast on both white and the muted tab-count surface. */
+  --muted-foreground: #6c6b68;
+  --accent: #efefee;
+  --border: #ededec;
+  --sidebar: #f7f7f5;
+  --sidebar-accent: #eaeae8;
+  --sidebar-active: #37352f;
+  --sidebar-border: #e9e9e7;
+  --interaction: #373737;
+  --ring: #737373;
+  --action: var(--foreground);
+  --action-foreground: var(--background);
+  --nav-active-bg: color-mix(in srgb, var(--sidebar-accent) 90%, var(--foreground));
+  --subtle: color-mix(in srgb, var(--foreground) 76%, var(--background));
+  --scrim: color-mix(in srgb, var(--foreground) 40%, transparent);
+  --canvas: #fbfbfa;
+  --dot: #deddd8;
+  --success: #196c51;
+  --success-bg: #e5f6ee;
+  --error: #a03925;
+  --error-bg: #fceee9;
+  --warning: #87540f;
+  --warning-bg: #fff2d8;
+  --page: #705aa3;
+  --page-bg: #f4f0f7;
+  --document: #3667ad;
+  --document-bg: #e7f3f8;
+  --presentation: #a5622c;
+  --presentation-bg: #faebdd;
+}
+
+:root.dark {
+  color-scheme: dark;
+  --chat-mascot: rgb(0 229 255 / 70%);
+  --background: #191919;
+  --foreground: #d4d4d4;
+  --card: #1f1f1f;
+  --popover: #252525;
+  --primary: #529cca;
+  --secondary: #2f2f2f;
+  --muted: #2f2f2f;
+  --muted-foreground: #979797;
+  --accent: #2f2f2f;
+  --border: #2f2f2f;
+  --sidebar: #202020;
+  --sidebar-accent: #2f2f2f;
+  --sidebar-active: #fff;
+  --sidebar-border: #2f2f2f;
+  --interaction: #d4d4d4;
+  --ring: #a3a3a3;
+  --canvas: #1f1f1f;
+  --dot: #3e3e3e;
+  --success: #76c4a5;
+  --success-bg: #243d30;
+  --error: #ef918c;
+  --error-bg: #45211f;
+  --warning: #e5b768;
+  --warning-bg: #392e1e;
+  --page: #bd9ee1;
+  --page-bg: #3c2d49;
+  --document: #7abbe3;
+  --document-bg: #143a4e;
+  --presentation: #e69a64;
+  --presentation-bg: #5c3b23;
+}
+
+:root[data-palette='custom'] {
+  --avatar-bg: var(--primary);
+  --avatar-ink: var(--primary-foreground);
+  --nav-active-bg: color-mix(in srgb, var(--interaction) 12%, transparent);
+  --sidebar-active: var(--foreground);
+  --canvas: var(--card);
+  --dot: var(--border);
+}
+[data-palette='custom'] aside {
+  background: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--primary) 7%, var(--sidebar)) 0%,
+    var(--sidebar) 30%
+  );
+  color: var(--sidebar-foreground);
+}
+.palette-chip {
+  display: inline-block;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--swatch-border);
+  border-radius: 50%;
+  background: linear-gradient(
+    90deg,
+    var(--chip-a, var(--swatch-ink)) 33%,
+    var(--chip-b, var(--swatch-mid)) 33% 66%,
+    var(--chip-c, var(--swatch-paper)) 66%
+  );
+}
+#theme .palette-chip {
+  --chip-a: var(--primary);
+  --chip-b: var(--accent-2, var(--foreground));
+  --chip-c: var(--sidebar);
+}
+.appearance,
+.theme-create,
+.theme-entry,
+.color-fields {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.appearance {
+  padding: 4px;
+  background: var(--muted);
+  border-radius: var(--radius);
+}
+.appearance button,
+.theme-row {
+  border: none;
+  flex: 1;
+  background: none;
+  padding: 9px 6px;
+  border-radius: var(--radius-sm);
+  color: var(--muted-foreground);
+}
+.appearance button[aria-pressed='true'] {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: 0 1px 3px var(--shadow-control);
+}
+.theme-list {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.theme-list small {
+  margin: 12px 0 6px;
+  text-transform: none;
+  letter-spacing: normal;
+  font-size: 12px;
+}
+.theme-row {
+  justify-content: flex-start;
+  text-align: left;
+  width: 100%;
+  color: inherit;
+  min-height: 40px;
+  gap: 12px;
+}
+.theme-row svg {
+  margin-left: auto;
+}
+.theme-row em {
+  display: block;
+  font-size: 12px;
+  font-weight: 450;
+  font-style: normal;
+  color: var(--muted-foreground);
+  margin-top: 3px;
+}
+.theme-row[aria-pressed='true'] {
+  background: var(--nav-active-bg);
+}
+.theme-create {
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.theme-create .primary {
+  flex: auto;
+}
+.theme-info {
+  font-size: 13px;
+}
+.color-fields label {
+  flex: 1;
+}
+.color-fields input {
+  width: 100%;
+  padding: 3px;
+  height: 40px;
+  cursor: pointer;
+}
+.remove-theme {
+  color: var(--error);
+}
+[data-slot='dialog-content'] h2 {
+  overflow-wrap: anywhere;
+}
