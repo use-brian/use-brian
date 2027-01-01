@@ -1,0 +1,24 @@
+.DS_Store
+/backend/backend
+/backend/backend.exe
+/bin/
+*.test
+coverage.out
+/frontend/node_modules/
+/frontend/dist/
+
+/frontend/quality/**/node_modules/
+/frontend/quality/results/
+
+# Keep local credentials out of Git.
+.env
+.env.*
+!.env.example
+
+/backend/outpost-runtime/node_modules/
+/quality/workflow/__pycache__/
+# Local evaluation progress, review transcripts and result exports.
+/quality/workflow/records/
+/quality/workflow/RESULTS.md
+
+/backend/testdata/browser-runtime/node_modules/
