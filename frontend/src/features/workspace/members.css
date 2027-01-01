@@ -1,0 +1,81 @@
+.visibility {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+  color: var(--muted-foreground);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.visibility [data-slot='select-trigger'] {
+  max-width: 100%;
+}
+.row .audience {
+  display: block;
+  font-weight: 400;
+  margin-top: 4px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+article {
+  border-top: 1px solid var(--border);
+  padding: 14px 0 4px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+article p {
+  white-space: pre-wrap;
+  margin: 10px 0;
+  color: inherit;
+  font-size: 16px;
+}
+[data-slot='dialog-content'].members {
+  width: min(490px, 94vw);
+  overflow-wrap: anywhere;
+}
+.members form .bar {
+  justify-content: flex-end;
+}
+:is(.members, .planner-tools) .check {
+  cursor: pointer;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+/* The focusable Base UI checkbox is the visible control. Its auxiliary form
+   input only serializes the value and must not add a second pointer target. */
+:is(.members, .planner-tools) .check input[aria-hidden='true'] {
+  display: none;
+}
+.members .danger {
+  color: var(--error);
+}
+.members [role='alert']:empty {
+  display: none;
+}
+.member {
+  width: 100%;
+  text-align: left;
+  justify-content: space-between;
+  padding: 13px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+}
+.member > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.member span span {
+  display: block;
+  font-size: 13px;
+  color: var(--muted-foreground);
+  margin-top: 5px;
+}
+.new-token {
+  font-size: 13px;
+  font-family: var(--font-code);
+}
