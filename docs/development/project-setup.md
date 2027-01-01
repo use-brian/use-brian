@@ -14,3 +14,16 @@ Use Node 26.5.0 and npm 11.17.0 to reproduce the local checks. From `frontend/` 
 The browser tests use Playwright Chromium. Install the pinned browser with `quality/node_modules/.bin/playwright install chromium` when needed. On macOS, the test runner can also use an installed Chrome if Chromium is absent. Results go under `frontend/quality/results/`. Keep private records and real user screenshots out of these directories. CI uploads only synthetic browser evidence.
 
 For interactive development see [local development](../../README.md#local-development) and [workspace setup](../workspaces.md). Vite normally uses 5173 and proxies the Go API on 8080. Use an isolated PostgreSQL database and synthetic accounts for persisted changes. Check the visible outcome before and after a reload. Stop only servers you started. Styling verification requires no deployment, remote push, real credentials or database migration.
+
+## Continuous integration
+
+GitHub Actions runs on pull requests, pushes to `main` and `develop`, the nightly schedule and manual dispatch. A newer run for the same event and ref cancels the previous run. The final `build-test` job requires all four jobs to pass.
+
+| Job | Coverage |
+| --- | --- |
+| Backend | Go module verification, formatting, vet and build |
+| API tests | Race detection, PostgreSQL 18 workspace isolation and recovery, signed-out Codex runtime with loopback fixtures, and Chrome extension compatibility |
+| Frontend | Locked installs, Brian Made linting, test fixtures, type checking, production build and Chromium journeys |
+| Workflow tests | Python tests for synthetic scenarios, scoring and recovery |
+
+The API tests use a temporary database and a disposable browser profile. No job runs live model campaigns, uses a connected subscription or needs a deployment secret. Synthetic frontend screenshots and reports are retained for seven days.

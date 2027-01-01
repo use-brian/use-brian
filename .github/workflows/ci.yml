@@ -1,0 +1,160 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, develop]
+  schedule:
+    - cron: '17 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Go build and static checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - run: go mod verify
+      - name: Check Go formatting
+        run: |
+          gofmt -l . > "$RUNNER_TEMP/gofmt.txt"
+          cat "$RUNNER_TEMP/gofmt.txt"
+          test ! -s "$RUNNER_TEMP/gofmt.txt"
+      - run: go vet -tags workflowlab ./...
+      - run: go build ./...
+
+  api-tests:
+    name: Go race tests and PostgreSQL isolation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: brian_test
+          POSTGRES_PASSWORD: ci_fixture
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres -d brian_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: use-brian-v2/backend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: use-brian-v2
+          persist-credentials: false
+      # The relay compatibility test loads the actual v1 extension in a disposable profile.
+      - uses: actions/checkout@v4
+        with:
+          ref: d26b6361959be3e33ffc2107d3bc8bebba9e8bca
+          path: use-brian
+          persist-credentials: false
+          sparse-checkout: |
+            apps/browser-extension
+            packages/browser-control
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: use-brian-v2/backend/go.mod
+          cache-dependency-path: use-brian-v2/backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.5.0
+          cache: npm
+          cache-dependency-path: |
+            use-brian-v2/backend/outpost-runtime/package-lock.json
+            use-brian-v2/backend/testdata/browser-runtime/package-lock.json
+            use-brian-v2/frontend/quality/package-lock.json
+      - name: Install pinned test runtimes
+        run: |
+          npm --prefix outpost-runtime ci
+          npm --prefix testdata/browser-runtime ci
+          npm --prefix ../frontend/quality ci
+          testdata/browser-runtime/node_modules/.bin/playwright install --with-deps chromium
+      - name: Test offline browser fixtures
+        run: npm --prefix testdata/browser-runtime test
+      - name: Test API, workspace isolation, Chrome and mock model integrations
+        env:
+          TEST_DATABASE_URL: postgres://postgres:ci_fixture@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/brian_test?sslmode=disable
+          TEST_CODEX_RUNTIME: '1'
+          TEST_BROWSER_RUNTIME: '1'
+          TEST_CHROME_EXTENSION: '1'
+        run: go test -race -count=1 -tags workflowlab ./...
+
+  frontend:
+    name: Frontend build, lint and browser journeys
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.5.0
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            frontend/quality/package-lock.json
+      - run: npm ci
+      - run: npm run setup:quality
+      - run: npm run check
+      - run: quality/node_modules/.bin/playwright install --with-deps chromium
+      - name: Check the production build in Chromium
+        run: node quality/browser.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: synthetic-frontend-evidence
+          path: frontend/quality/results/
+          if-no-files-found: warn
+          retention-days: 7
+
+  workflow-tests:
+    name: Offline workflow harness
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -B -m unittest discover -v
+        working-directory: quality/workflow
+
+  build-test:
+    if: always()
+    needs: [backend, api-tests, frontend, workflow-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every CI job to pass
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | [.key, .value.result] | @tsv' <<< "$RESULTS"
+          jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"
