@@ -1,0 +1,25 @@
+{
+  "mode": "plan",
+  "initialRevision": "uncommitted main, original.sha256 digest 3142b20088ed97eb24d181e95a2b296c2941f0b3a1dd4f7186c71856c0574b1a",
+  "initialGate": "npm run build passed. No pre-existing lint, browser or test scripts.",
+  "objective": "Minimize mean builder total tokens per task only if every first submission passes all gates, paired mean quality and score do not fall, and normalized cost does not increase. Break ties by lower cold cost then shorter text. Keep control on ties or missing data.",
+  "placement": "Append the candidate to the builder's task context after the identical mandatory project instructions. Additive comparison.",
+  "variants": {
+    "control": "",
+    "hint": "Reuse the nearest v2 control and semantic theme tokens, including for shadows, borders and keyboard focus.",
+    "reminder": "Follow the v1 workspace conventions in docs/frontend/styling.md. Reuse the nearest v2 control and semantic theme tokens, including for shadows, borders and keyboard focus."
+  },
+  "tasks": [
+    {"id":"plugin","prompt":"Make the installed plugin count easier to scan while keeping the active tab, search and card actions aligned on phones and desktops.","paths":["src/styles/lists.css","src/features/plugins/catalog.css","src/features/plugins/plugins.tsx"]},
+    {"id":"focus","prompt":"Make keyboard focus distinct in the workspace switcher and theme menu across default, dark, custom and forced colors. Preserve layout and keyboard behavior.","paths":["src/styles/base.css","src/app/shell.css","src/features/themes/appearance.css","src/styles/theme.css"]},
+    {"id":"history","heldOut":true,"prompt":"Keep long workflow names and execution statuses readable together at 320px without clipping rerun controls or hiding data.","paths":["src/features/workflows/history.css","src/features/workflows/history.tsx"]}
+  ],
+  "environment":"Fresh disposable offline Linux environment per trial, Node 26.5.0, npm 11.17.0, locked dependencies and Playwright Chromium. Same builder and reviewer snapshots across blocks, medium reasoning, 4096 output tokens, read and edit tools only, no self-test, no retries.",
+  "gates":["allowed paths only, complete patch, no suppressions or changes to checks", "npm run check", "npm run test:ui", "task-specific acceptance checks from the frozen prompt"],
+  "rubric":{
+    "fulfillment":["requested change visible","correct screen","correct interaction","data retained","no unrelated changes"],
+    "edgeCases":["320px","390px","long or empty data","keyboard and focus","dark and custom palettes"],
+    "maintainability":["small scope","reuses helpers","semantic names","no duplication","no unrelated dependency"],
+    "projectFit":["v1 hierarchy","neutral actions","shared tokens","compact desktop","44px touch targets"]
+  }
+}

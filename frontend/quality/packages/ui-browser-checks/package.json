@@ -1,0 +1,9 @@
+{
+  "name": "@brian-made/ui-browser-checks",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./index.mjs",
+  "dependencies": {"@axe-core/playwright": "^4.11.0"},
+  "peerDependencies": {"playwright": "^1.61.1"}
+}

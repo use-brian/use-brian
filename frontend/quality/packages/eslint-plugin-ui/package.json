@@ -1,0 +1,13 @@
+{
+  "name": "@brian-made/eslint-plugin-ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./index.mjs",
+  "dependencies": {
+    "@brian-made/ui-policy": "0.1.0",
+    "@typescript-eslint/parser": "^8.50.0",
+    "eslint-plugin-jsx-a11y": "^6.10.2"
+  },
+  "peerDependencies": {"eslint": "^9.39.0", "typescript": ">=5 <6.1"}
+}
