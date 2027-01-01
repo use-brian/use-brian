@@ -35,11 +35,17 @@ export async function start() {
     if (u.origin !== demo || u.protocol !== 'https:' || u.username || u.password) blocked()
     return u
   }
-  const localChrome = process.platform === 'darwin' && existsSync('/Applications/Google Chrome.app')
+  // Ubuntu's AppArmor policy permits sandboxed Chrome at its installed path.
+  // The Playwright cache does not have that profile on hosted Linux runners.
+  const systemChrome = process.platform === 'linux' && existsSync('/opt/google/chrome/chrome')
+  const macChrome = process.platform === 'darwin' && existsSync('/Applications/Google Chrome.app')
+  const channel = systemChrome ? 'chrome'
+    : existsSync(chromium.executablePath()) ? 'chromium'
+    : macChrome ? 'chrome' : undefined
   const browser = await chromium.launch({
     // Fail closed even for literal IPs and requests outside Playwright routing.
     proxy: {server:'http://blocked.invalid:1', bypass:'<-loopback>'},
-    channel: existsSync(chromium.executablePath()) ? 'chromium' : localChrome ? 'chrome' : undefined,
+    channel,
     chromiumSandbox: true, args: ['--disable-background-networking', '--disable-sync',
       '--host-resolver-rules=MAP * ~NOTFOUND', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
   })
