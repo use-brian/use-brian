@@ -1,0 +1,32 @@
+/* Anchor the desktop palette menu above the sidebar theme button. */
+[data-slot='dialog-content']:has(.appearance) {
+  width: min(352px, 94vw);
+  padding: 14px;
+  border-radius: var(--radius-lg);
+}
+[data-slot='dialog-content']:has(.appearance) h2 {
+  font-size: 16px;
+}
+[data-slot='dialog-content']:has(.appearance) form {
+  gap: 10px;
+}
+[data-slot='dialog-content']:has(.appearance) .theme-create button {
+  font-size: 13px;
+  padding-inline: 9px;
+}
+.theme-entry button[data-manage] svg {
+  width: 20px;
+  height: 20px;
+  stroke-width: 2.7;
+}
+@media (min-width: 791px) {
+  [data-slot='dialog-content']:has(.appearance) {
+    inset: auto auto 60px 10px;
+    translate: none;
+    margin: 0;
+    max-height: calc(100dvh - 72px);
+  }
+  [data-slot='dialog-overlay']:has(+ [data-slot='dialog-content'] .appearance) {
+    background: transparent;
+  }
+}
