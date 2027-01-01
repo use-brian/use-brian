@@ -1,0 +1,45 @@
+.flow-options {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  margin: 10px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-input);
+}
+.flow-options p {
+  margin: 0;
+}
+.flow-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.flow-actions button {
+  font-size: 13px;
+}
+.output-row,
+.branch-target {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) minmax(104px, 36%) auto;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.branch-target {
+  grid-template-columns: minmax(0, 1fr) minmax(104px, 32%);
+}
+.workflow-form :is(.output-row,.branch-target,.mapping) input[aria-hidden='true'] {
+  display: none;
+}
+@media (max-width: 480px) {
+  .flow-options .pair {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .output-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .output-row > input:not([aria-hidden]) {
+    grid-column: 1 / -1;
+  }
+}

@@ -1,0 +1,118 @@
+.canvas {
+  background:
+    radial-gradient(var(--dot) 0.85px, transparent 1px) center/17px 17px,
+    var(--canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.flow {
+  overflow: auto;
+  padding: 18px 12px;
+  gap: 21px;
+}
+.node {
+  text-align: left;
+  position: relative;
+  flex: none;
+  border: 1px solid var(--border);
+  box-shadow: 0 1px 3px var(--shadow-node);
+  padding: 10px;
+  background: var(--card);
+  border-radius: var(--radius);
+  font-size: 13px;
+}
+.node:not(:last-child):after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: -22px;
+  width: 21px;
+  background: var(--ring);
+  height: 1px;
+}
+.node small {
+  font-size: 10px;
+  font-weight: 500;
+}
+.node svg,
+.plan-row .fileicon {
+  background: var(--warning-bg);
+  color: var(--warning);
+  width: 30px;
+  height: 30px;
+  padding: 6px;
+  border-radius: var(--radius-input);
+}
+.node:first-child svg,
+.plan-row[data-kind='workflows'] .fileicon {
+  background: var(--success-bg);
+  color: var(--success);
+}
+.plans-heading {
+  flex-wrap: wrap;
+}
+.plan-actions {
+  display: flex;
+  gap: 8px;
+}
+.plan-filters .search input {
+  width: 242px;
+}
+.plan-row {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+.plan-row span {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.plan-row button:first-child {
+  min-width: 44px;
+  justify-content: flex-start;
+  margin-right: auto;
+  color: inherit;
+  padding: 5px;
+}
+.plan-row .fileicon {
+  flex: none;
+}
+.step + .step {
+  border-top: 1px solid var(--border);
+  margin-top: 12px;
+  padding-top: 12px;
+}
+.step-heading [data-slot='select-trigger'] {
+  flex: 1;
+}
+.step p {
+  margin: 6px 0 6px 20px;
+  font-size: 13px;
+}
+.step .warning {
+  color: var(--error);
+}
+.addmap {
+  font-size: 13px;
+  padding: 3px 5px;
+  margin-left: 14px;
+}
+.mapping,
+.event-field {
+  gap: 5px;
+  margin: 6px 0;
+}
+.mapping input,
+.event-field textarea,
+.event-field input {
+  flex: 1;
+}
+.mapping input,
+.mapping [data-slot='select-trigger'],
+.event-field input,
+.event-field [data-slot='select-trigger'],
+.event-field textarea {
+  padding: 7px;
+  font-size: 13px;
+  min-width: 0;
+}
