@@ -107,7 +107,7 @@ func (l *Library) CheckLink(ctx context.Context, family, id, tag string) error {
 		err = l.tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM workspace_members WHERE workspace_id=$1 AND member_id=$2 AND NOT removed
      AND ($3='workspace' OR $3='personal:'||member_id OR substring($3 from 6)=ANY(teams) AND $3 LIKE 'team:%'))`, l.workspace, id, tag).Scan(&exists)
 	} else {
-		err = l.tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM workspace_items WHERE workspace_id=$1 AND provider=$2 AND family=$3 AND id::text=$4 AND tag=$5)`, l.workspace, l.provider, family, id, tag).Scan(&exists)
+		err = l.tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM workspace_items WHERE workspace_id=$1 AND provider=$2 AND family=$3 AND id::text=$4 AND tag=$5 AND NOT archived)`, l.workspace, l.provider, family, id, tag).Scan(&exists)
 	}
 	if err != nil {
 		return err

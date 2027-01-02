@@ -6,6 +6,20 @@ func PluginDescription(provider string) string {
 	switch provider {
 	case "page":
 		return "Page stores notes, checklists and rich text blocks. Read a referenced Page by pageId."
+	case "feed":
+		return "Plan campaigns, draft posts and review copy. Does not send to a social network."
+	case "memory":
+		return "Recall and maintain saved facts and their sources."
+	case "brain":
+		return "Manage knowledge entries and search visible Brain, Memory and Knowledge Graph records."
+	case "graph":
+		return "Connect typed entities with directed, labeled relationships."
+	case "skills":
+		return "Manage reusable instructions and return an enabled skill for an Agent step."
+	case "shopify":
+		return "Query the connected Shopify store or manage permitted products and draft orders."
+	case "google":
+		return "Work with Google Calendar, Gmail, Drive, Docs, Sheets and Slides."
 	case "office":
 		return "Office stores documents, slides and spreadsheets. Read a referenced file by artifactId."
 	case "browser":

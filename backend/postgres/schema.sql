@@ -139,6 +139,26 @@ BEGIN
     END IF;
 END
 $browser_plugin$;
+DO $library_plugins$
+BEGIN
+    IF EXISTS (SELECT FROM pg_constraint WHERE conrelid='workspace_plugins'::regclass AND conname='workspace_plugin_with_browser') THEN
+        ALTER TABLE workspace_plugins DROP CONSTRAINT workspace_plugin_with_browser,
+            ADD CONSTRAINT workspace_plugin_apps CHECK(plugin_id IN
+                ('page','office','projects','crm','dispatch','browser','feed','memory','brain','graph','skills','shopify','google'));
+        ALTER TABLE workspace_items DROP CONSTRAINT workspace_item_kind,
+            ADD CONSTRAINT workspace_item_kind CHECK (
+                (provider='page' AND family='page') OR
+                (provider='office' AND family IN ('document','spreadsheet','presentation')) OR
+                (provider='projects' AND family IN ('project','task')) OR
+                (provider='crm' AND family IN ('company','contact','deal')) OR
+                (provider='feed' AND family IN ('campaign','draft')) OR
+                (provider='memory' AND family='memory') OR
+                (provider='brain' AND family='knowledge') OR
+                (provider='graph' AND family IN ('entity','edge')) OR
+                (provider='skills' AND family='skill'));
+    END IF;
+END
+$library_plugins$;
 CREATE INDEX IF NOT EXISTS workspace_item_list ON workspace_items(workspace_id,provider,archived,updated_at DESC);
 CREATE TABLE IF NOT EXISTS workspace_revisions (
     workspace_id text NOT NULL,

@@ -3,7 +3,9 @@ import { showMessages } from '@/features/chat/messages'
 import { bindThemes, resetTheme } from '@/features/themes'
 import { showHistory } from '@/features/workflows/history'
 import { ApiError, request, unlock } from '@/api/client'
-import type { Provider, Workspace } from '@/api/workspace'
+import { libraries, type Provider, type Workspace } from '@/api/workspace'
+import { library } from '@/features/libraries/library'
+import { connector } from '@/features/libraries/connector'
 import { app, clearNotice, error, icon, modal, present, Button, Input, Label } from '@/components'
 import { records } from '@/features/records/records'
 import { files } from '@/features/files/files'
@@ -21,6 +23,13 @@ const labels: Record<View, string> = {
   plugins: copy.plugins,
   history: copy.executionHistory,
   workflows: copy.workflows,
+  feed: copy.feed,
+  memory: copy.memory,
+  brain: copy.brain,
+  graph: copy.graph,
+  skills: copy.skills,
+  shopify: copy.shopify,
+  google: copy.google,
   projects: copy.projects,
   crm: copy.crm,
   page: copy.page,
@@ -123,11 +132,13 @@ export async function load(id = selected, navigating = false) {
 }
 
 function render(ws: Workspace, all: Workspace[]) {
-  const installed = (['page', 'office', 'projects', 'crm'] as const).filter((id) => ws.plugins[id])
+  const installed = (
+    ['page', 'office', 'projects', 'crm', ...libraries, 'shopify', 'google'] as const
+  ).filter((id) => ws.plugins[id])
   const hasFiles = ws.plugins.page || ws.plugins.office
   if (
-    ((view === 'page' || view === 'office' || view === 'projects' || view === 'crm') &&
-      !ws.plugins[view]) ||
+    (!['archive', 'chat', 'plugins', 'history', 'workflows'].includes(view) &&
+      !installed.some((id) => view === id)) ||
     (view === 'archive' && !hasFiles)
   )
     view = 'plugins'
@@ -211,7 +222,7 @@ function render(ws: Workspace, all: Workspace[]) {
             {link('plugins')}
             {installed.filter((id) => id === 'page' || id === 'office').map(link)}
             {hasFiles && link('archive')}
-            {installed.filter((id) => id === 'projects' || id === 'crm').map(link)}
+            {installed.filter((id) => id !== 'page' && id !== 'office').map(link)}
           </nav>
           <footer>
             <Button id="theme">
@@ -286,7 +297,11 @@ function render(ws: Workspace, all: Workspace[]) {
         ? plans(root, ws, redraw)
         : view === 'projects' || view === 'crm'
           ? records(root, ws, view)
-          : files(root, ws, view, redraw)
+          : view === 'page' || view === 'office' || view === 'archive'
+            ? files(root, ws, view, redraw)
+            : view === 'shopify' || view === 'google'
+              ? connector(root, ws, view)
+              : library(root, ws, view)
   screen.catch((e) => {
     if (root.isConnected)
       present(

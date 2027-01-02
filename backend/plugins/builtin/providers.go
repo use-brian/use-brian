@@ -96,6 +96,9 @@ var fields = map[string]tools.Field{
 }
 
 func (t tool) info() tools.Info {
+	if info, ok := cloudCatalog[t.name]; ok {
+		return info
+	}
 	dir := "data_retrieval"
 	if t.write {
 		dir = "content_creation"
@@ -108,10 +111,16 @@ func (t tool) info() tools.Info {
 		categories = append(categories, kind.category)
 	}
 	categories = append(categories, tools.Category(dir))
+	if entry, ok := libraryActions[t.name]; ok {
+		categories = append(categories, tools.Category(entry.kind.family))
+	}
 	spec := func(names, description string) tools.DataSpec {
 		m := map[string]tools.Field{}
 		for _, k := range strings.Fields(names) {
 			m[k] = fields[k]
+			if f, ok := extraFields[k]; ok {
+				m[k] = f
+			}
 		}
 		return tools.DataSpec{Fields: m, Description: description}
 	}
@@ -131,6 +140,7 @@ type Plugin struct {
 
 func Plugins(installed map[string]bool) []Plugin {
 	list := []Plugin{{ID: "page", Name: "Page"}, {ID: "office", Name: "Office"}, {ID: "projects", Name: "Projects & Tasks"}, {ID: "crm", Name: "CRM"}}
+	list = append(list, extraPlugins...)
 	for i, p := range list {
 		list[i].Installed = installed[p.ID]
 		list[i].Description = PluginDescription(p.ID)
@@ -191,7 +201,11 @@ func (t tool) call(ctx context.Context, db *postgres.Store, raw json.RawMessage,
 	err = db.Library(ctx, t.provider, func(lib *postgres.Library) error {
 		var v any
 		var err error
-		if kind, ok := recordKinds[t.name]; ok {
+		if _, ok := cloudCatalog[t.name]; ok {
+			v, err = callCloud(ctx, db, t, args)
+		} else if entry, ok := libraryActions[t.name]; ok {
+			v, err = entry.operate(ctx, lib, raw, key)
+		} else if kind, ok := recordKinds[t.name]; ok {
 			v, err = kind.operate(ctx, lib, t, raw, key)
 		} else {
 			var in input
@@ -251,7 +265,7 @@ func Handler(db *postgres.Store, provider string) http.Handler {
 			out, err := t.call(ctx, db, request.Params.Arguments, "", false)
 			if err != nil {
 				message := "workspace operation failed"
-				for _, safe := range []error{invalid, postgres.ErrAccess, postgres.ErrDisabled, postgres.ErrVersion, postgres.ErrMissing} {
+				for _, safe := range []error{invalid, postgres.ErrAccess, postgres.ErrDisabled, postgres.ErrVersion, postgres.ErrMissing, errConnection, tools.ErrCall} {
 					if errors.Is(err, safe) {
 						message = safe.Error()
 					}

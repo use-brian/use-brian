@@ -13,7 +13,7 @@ type Plugin = {
   categories: string[]
 }
 const categoryName = (id: string) => copy.categoryNames[id as keyof typeof copy.categoryNames] ?? id
-const descriptions = {
+const descriptions: Partial<Record<Provider, string>> = {
   projects: copy.projectsDescription,
   crm: copy.crmDescription,
   page: copy.pageDescription,
@@ -21,7 +21,8 @@ const descriptions = {
 }
 const toolsOnly = (id: Plugin['id']): id is 'dispatch' | 'browser' =>
   id === 'dispatch' || id === 'browser'
-const description = (p: Plugin) => (toolsOnly(p.id) ? p.description : descriptions[p.id])
+const description = (p: Plugin) =>
+  toolsOnly(p.id) ? p.description : (descriptions[p.id] ?? p.description)
 export async function plugins(
   root: HTMLElement,
   ws: Workspace,
@@ -39,7 +40,8 @@ export async function plugins(
   function installedAction(p: Plugin) {
     const id = p.id
     if (id === 'browser') return <Button onClick={() => connectBrowser(ws)}>{copy.chrome}</Button>
-    if (toolsOnly(id)) return <span>{p.toolCount ? copy.installed : copy.unavailableConnector}</span>
+    if (toolsOnly(id))
+      return <span>{p.toolCount ? copy.installed : copy.unavailableConnector}</span>
     return (
       <Button variant="default" onClick={() => open(id)}>
         {copy.open} {icon('arrow')}
@@ -94,12 +96,7 @@ export async function plugins(
       (p) =>
         (!filter || p.installed) &&
         (!category || p.categories.includes(category)) &&
-        [
-          p.name,
-          description(p),
-          ...(p.categories ?? []),
-          ...(p.categories ?? []).map(categoryName),
-        ]
+        [p.name, description(p), ...(p.categories ?? []), ...(p.categories ?? []).map(categoryName)]
           .join(' ')
           .toLowerCase()
           .includes(query.trim().toLowerCase()),
@@ -145,7 +142,9 @@ export async function plugins(
               <div className="caption">
                 <header>
                   <h2>
-                    <span className={'fileicon ' + p.id}>{icon(p.id === 'dispatch' ? 'plugins' : p.id)}</span>
+                    <span className={'fileicon ' + p.id}>
+                      {icon(p.id === 'dispatch' ? 'plugins' : p.id)}
+                    </span>
                     {p.name}
                   </h2>
                   {p.installed ? (
@@ -174,7 +173,11 @@ export async function plugins(
                 <div className="meta">
                   {p.installed ? (
                     <>
-                      <Button variant="ghost" disabled={!p.toolCount} onClick={() => details(p).catch(error)}>
+                      <Button
+                        variant="ghost"
+                        disabled={!p.toolCount}
+                        onClick={() => details(p).catch(error)}
+                      >
                         {icon('tools')} {p.toolCount} {copy.mcpTools} {icon('right')}
                       </Button>
                       {ws.admin ? (

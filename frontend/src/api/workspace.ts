@@ -2,7 +2,10 @@ import { copy } from '@/messages'
 
 export type FileProvider = 'page' | 'office'
 export type RecordProvider = 'projects' | 'crm'
-export type Provider = FileProvider | RecordProvider
+export const libraries = ['feed', 'memory', 'brain', 'graph', 'skills'] as const
+export type LibraryProvider = (typeof libraries)[number]
+export type CloudProvider = 'shopify' | 'google'
+export type Provider = FileProvider | RecordProvider | LibraryProvider | CloudProvider
 export type Workspace = {
   outpost?: boolean
   codexAdmin?: boolean

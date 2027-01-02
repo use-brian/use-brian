@@ -31,7 +31,8 @@ func TestPluginLifecycle(t *testing.T) {
 		if err := json.Unmarshal([]byte(ask("GET", "/plugins", "", 200)), &plugins); err != nil {
 			t.Fatal(err)
 		}
-		expected := map[string]bool{"page": page, "office": office, "projects": false, "crm": false, "browser": false}
+		expected := map[string]bool{"page": page, "office": office, "projects": false, "crm": false, "browser": false,
+			"feed": false, "memory": false, "brain": false, "graph": false, "skills": false, "google": false, "shopify": false}
 		for _, p := range plugins {
 			installed, ok := expected[p.ID]
 			if !ok || installed != p.Installed || p.Name == "" || p.ToolCount < 1 || len(p.Categories) < 2 {

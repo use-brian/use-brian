@@ -146,7 +146,9 @@ func (s *Store) NewWorkspace(ctx context.Context, name, admin string) (Workspace
 // SetInstalled changes only plugin availability. Content and workflow
 // definitions stay intact when a workspace removes a plugin.
 func (s *Store) SetInstalled(ctx context.Context, plugin string, install bool) error {
-	if plugin != "page" && plugin != "office" && plugin != "projects" && plugin != "crm" && plugin != "dispatch" && plugin != "browser" {
+	switch plugin {
+	case "page", "office", "projects", "crm", "dispatch", "browser", "feed", "memory", "brain", "graph", "skills", "google", "shopify":
+	default:
 		return ErrInvalid
 	}
 	query := "DELETE FROM workspace_plugins WHERE workspace_id=$1 AND plugin_id=$2"
