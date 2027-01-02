@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title></title>
+    <meta name="application-name" content="Use Brian" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" />
+    <link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192" />
+    <link rel="icon" href="/icon.png" type="image/png" sizes="512x512" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="theme-color" content="#f7f7f5" />
+    <script>
+      // Apply the workspace appearance before the first paint, as in v1.
+      const workspace = localStorage.getItem('workspace')
+      const savedMode =
+        (workspace && localStorage.getItem('doc:theme:' + workspace + ':')) ??
+        localStorage.getItem('doc:theme') ??
+        localStorage.getItem('feed:theme')
+      const root = document.documentElement
+      root.dataset.theme = savedMode === 'dark' || savedMode === 'system' ? savedMode : 'light'
+      root.classList.toggle(
+        'dark',
+        savedMode === 'dark' ||
+          (savedMode === 'system' && matchMedia('(prefers-color-scheme: dark)').matches),
+      )
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="modal"></div>
+    <div id="notice" role="status" hidden></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

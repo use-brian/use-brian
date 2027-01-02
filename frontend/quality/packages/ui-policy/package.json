@@ -1,0 +1,11 @@
+{
+  "name": "@brian-made/ui-policy",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./index.mjs",
+  "dependencies": {
+    "color-name": "^2.1.0",
+    "postcss-value-parser": "^4.2.0"
+  }
+}

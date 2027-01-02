@@ -1,0 +1,81 @@
+@media (min-width: 768px) and (pointer: fine) {
+  .heading .plugin-filter {
+    font-size: 14px;
+    min-width: 180px;
+  }
+}
+.plugin-categories,
+.record-row small {
+  text-transform: none;
+  letter-spacing: normal;
+  font-weight: 450;
+}
+.plugin-categories {
+  margin-bottom: 14px;
+  font-size: 13px;
+}
+.caption header {
+  flex-wrap: wrap;
+}
+.caption h2 .fileicon {
+  flex: none;
+}
+.fileicon.crm {
+  background: var(--presentation-bg);
+  color: var(--presentation);
+}
+.record-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 12px;
+  padding: 14px 4px;
+  border: none;
+  border-radius: 0;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+}
+.record-row strong {
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.record-row small {
+  margin-top: 4px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.record-row > span {
+  font-size: 13px;
+  color: var(--subtle);
+  background: var(--secondary);
+  padding: 3px 7px;
+  border-radius: var(--radius-sm);
+}
+.record-tabs,
+.record-tabs > div {
+  flex-wrap: wrap;
+}
+
+.record-tabs button {
+  min-width: 44px;
+}
+/* Base UI serializes the select through a second input. Only its trigger
+   should occupy space or receive pointer input. */
+.record-form label:has([data-slot='select-trigger']) input[aria-hidden='true'],
+.workflow-form :is(label, .step-heading):has([data-slot='select-trigger']) input[aria-hidden='true'] {
+  display: none;
+}
+@media (max-width: 380px) {
+  .record-form[data-slot="dialog-content"] form {
+    gap: 8px;
+  }
+  .record-form .pair:has(input[type='date']) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 620px) {
+  .plugin-filter {
+    width: 100%;
+  }
+}

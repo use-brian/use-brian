@@ -1,0 +1,7 @@
+{
+  "name": "use-brian-outpost-runtime",
+  "private": true,
+  "dependencies": {
+    "@openai/codex": "0.171.0"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "use-brian-v2-ui-quality",
+  "private": true,
+  "type": "module",
+  "workspaces": ["packages/*"],
+  "devDependencies": {
+    "@brian-made/eslint-plugin-ui": "0.1.0",
+    "@brian-made/stylelint-plugin-ui": "0.1.0",
+    "@brian-made/ui-browser-checks": "0.1.0",
+    "@brian-made/ui-policy": "0.1.0",
+    "eslint": "9.39.5",
+    "stylelint": "17.16.0",
+    "typescript": "5.9.3",
+    "playwright": "1.65.0",
+    "parse5": "^8.0.0",
+    "postcss": "^8.5.6"
+  }
+}

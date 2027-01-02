@@ -1,0 +1,34 @@
+.body textarea,
+.slide textarea {
+  font-size: 16px;
+  line-height: 1.5;
+}
+.body textarea.heading {
+  font-size: 24px;
+}
+@media (max-width: 767px), (pointer: coarse) {
+  button,
+  [data-slot='select-trigger'],
+  input:not([type='checkbox']),
+  .disclosure,
+  .theme-row,
+  aside nav button,
+  aside footer > button {
+    min-height: 44px;
+  }
+  button.compact,
+  button[aria-label='Close'] {
+    min-width: 44px;
+  }
+  input:not([type='checkbox']),
+  textarea,
+  [data-slot='select-trigger'],
+  .event-field [data-slot='select-trigger'],
+  .event-field input,
+  .event-field textarea,
+  .mapping input,
+  .mapping [data-slot='select-trigger'],
+  .search input {
+    font-size: 16px;
+  }
+}

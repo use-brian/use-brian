@@ -1,6 +1,0 @@
-export { createEmailAdapter } from './adapter.js'
-export { isEmailChannelReply } from './reply-context.js'
-export type { EmailAdapterOptions, EmailSendPort, EmailWebhookMessage } from './adapter.js'
-export { parseEmailAddress, parseEmailDisplayName, isNoReplyAddress } from './address.js'
-export { renderEmailBody, markdownToEmailHtml } from './markdown.js'
-export type { EmailBody } from './markdown.js'

@@ -1,0 +1,144 @@
+.workspace-shell {
+  display: contents;
+}
+[data-slot='select-trigger'] {
+  display: flex;
+  justify-content: space-between;
+  text-align: left;
+  font-weight: 450;
+  min-width: 0;
+}
+[data-slot='select-value'] {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+[data-slot='select-positioner'] {
+  z-index: 80;
+}
+[data-slot='select-content'] {
+  overflow-y: auto;
+  max-height: min(var(--available-height), 320px);
+  width: max-content;
+  min-width: min(var(--anchor-width), calc(100vw - 24px));
+  max-width: min(380px, calc(100vw - 24px));
+  padding: 5px;
+  background: var(--popover);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 6px 22px var(--shadow-dialog);
+}
+[data-slot='select-item'] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 7px 10px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  border-radius: var(--radius-sm);
+}
+[data-slot='select-item'] small {
+  font-weight: 500;
+  letter-spacing: normal;
+  text-transform: none;
+}
+[data-slot='select-item'][data-highlighted] {
+  background: var(--accent);
+  color: var(--foreground);
+}
+[data-slot='select-scroll-up-button'],
+[data-slot='select-scroll-down-button'] {
+  display: flex;
+  justify-content: center;
+  background: var(--popover);
+}
+[data-slot='checkbox'] {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: var(--radius-xs);
+  border-color: var(--ring);
+}
+[data-slot='checkbox'][data-checked] {
+  background: var(--action);
+  color: var(--action-foreground);
+}
+[data-slot='checkbox-indicator'] {
+  display: flex;
+}
+.disclosure {
+  justify-content: flex-start;
+  font-weight: inherit;
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  text-align: left;
+  background: none;
+  color: inherit;
+}
+.disclosure[aria-expanded='true'] > svg {
+  transform: rotate(90deg);
+}
+.disclosure .run-status {
+  margin-left: auto;
+}
+[data-slot='collapsible-panel'][hidden] {
+  display: none;
+}
+[data-slot='dialog-content'] > header {
+  margin-bottom: 14px;
+}
+[data-slot='dialog-content'] .pair > label {
+  min-width: 0;
+}
+@media (max-width: 790px), (pointer: coarse) {
+  [data-slot='select-item'],
+  [data-slot='checkbox'] {
+    min-height: 44px;
+  }
+  [data-slot='checkbox'] {
+    min-width: 44px;
+  }
+}
+
+.member-options,
+.workspace-key {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.member-options {
+  border-radius: var(--radius-input);
+  border: 1px solid var(--border);
+  padding: 10px 12px;
+}
+:is(.members, .planner-tools, .timer-options) [data-slot='checkbox'] {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--ring);
+  cursor: pointer;
+}
+:is(.members, .planner-tools, .timer-options) .check:has(:focus-visible) {
+  background: var(--accent);
+  border-radius: var(--radius-xs);
+}
+.tool-options {
+  display: grid;
+  grid-auto-rows: max-content;
+  gap: 6px;
+  max-height: 244px;
+  overflow: auto;
+}
+.tool-options small {
+  margin-left: auto;
+}
+.members .tabs > div {
+  display: flex;
+}

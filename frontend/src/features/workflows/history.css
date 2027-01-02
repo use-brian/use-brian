@@ -1,0 +1,224 @@
+.run-history {
+  overflow-wrap: anywhere;
+}
+.history-bar {
+  margin-bottom: 20px;
+}
+.history-bar button {
+  padding: 6px 0;
+}
+.history-content > p {
+  margin-top: 6px;
+}
+.history-content .run-id {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.run-list {
+  margin-top: 24px;
+  border-top: 1px solid var(--border);
+}
+.run-row {
+  width: 100%;
+  text-align: left;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 100px auto;
+  gap: 18px;
+  padding: 17px 10px;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 1px solid var(--border);
+}
+.run-row p,
+.run-row time {
+  font-size: 13px;
+  margin-top: 5px;
+}
+.run-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-self: start;
+  white-space: nowrap;
+  background: var(--secondary);
+  color: var(--subtle);
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 550;
+  border-radius: var(--radius-xs);
+  padding: 3px 9px;
+  text-transform: capitalize;
+}
+.run-status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.run-status.succeeded,
+.run-status.passed {
+  background: var(--success-bg);
+  color: var(--success);
+}
+.run-status.failed,
+.run-status.mapping_failed,
+.run-status.error {
+  background: var(--error-bg);
+  color: var(--error);
+}
+.run-status.retry,
+.run-status.running {
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+.event-data {
+  margin: 18px 0;
+  color: var(--subtle);
+}
+.iteration {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin: 16px 0;
+  overflow: hidden;
+}
+.iteration > .disclosure {
+  padding: 15px 19px;
+  background: var(--canvas);
+  line-height: 24px;
+}
+.iteration > .disclosure strong {
+  margin-left: 6px;
+}
+.iteration > .disclosure .run-status {
+  float: right;
+}
+.action-trace,
+.iteration footer {
+  border-top: 1px solid var(--border);
+  padding: 16px 20px;
+}
+.action-trace h3 {
+  font-size: 15px;
+}
+.iteration footer strong {
+  margin-right: 12px;
+}
+.iteration footer p {
+  margin-top: 6px;
+}
+.io {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.payload {
+  margin-top: 12px;
+}
+.payload small {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--subtle);
+}
+.payload pre {
+  margin: 5px 0 0;
+  font: 12.5px/1.55 var(--font-code);
+  color: var(--foreground);
+  max-height: 300px;
+}
+.pager {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 16px;
+}
+@media (max-width: 930px) {
+  .plan-filters {
+    flex-wrap: wrap;
+  }
+  .run-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px;
+    padding: 14px 4px;
+  }
+  .run-row svg {
+    display: none;
+  }
+  .run-row .run-status {
+    grid-row: 1;
+    grid-column: 2;
+  }
+  .run-row time {
+    grid-column: 1/-1;
+  }
+  .io {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 620px) {
+  .plan-actions {
+    flex-wrap: wrap;
+  }
+  .plan-actions button,
+  .plan-actions button.primary {
+    padding-inline: 8px;
+    gap: 5px;
+    font-size: 13px;
+  }
+  .plan-filters > div {
+    width: 100%;
+    justify-content: space-between;
+    gap: 2px;
+  }
+  .plan-filters > div button {
+    min-width: 44px;
+    padding-inline: 1px;
+    gap: 4px;
+  }
+  .action-trace,
+  .iteration footer,
+  .iteration > .disclosure {
+    padding: 12px;
+  }
+}
+
+.retry-context {
+  border-top: 1px solid var(--border);
+  padding: 6px 20px;
+  color: var(--subtle);
+}
+.retry-context[data-open] {
+  padding-bottom: 16px;
+}
+
+.run-heading {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.run-heading .rerun {
+  margin-left: auto;
+}
+.source-run {
+  font-size: 12px;
+  padding: 4px 0;
+  margin-top: 4px;
+  text-align: left;
+}
+.rerun-info {
+  overflow-wrap: anywhere;
+}
+.event-input {
+  font: 13px/1.55 var(--font-code);
+  resize: vertical;
+  color: var(--foreground);
+  background: var(--canvas);
+  padding: 10px 12px;
+  min-width: 0;
+  max-height: 27vh;
+}
+.restore-input {
+  justify-self: start;
+  padding: 3px 0;
+  font-size: 13px;
+}

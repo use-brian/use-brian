@@ -1,0 +1,194 @@
+[hidden] {
+  display: none !important;
+}
+main {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  margin: 0 auto;
+  padding: 24px;
+}
+#app {
+  min-height: 100dvh;
+}
+#app:has(.surface) {
+  padding: 0 8px 8px;
+  background: color-mix(in srgb, var(--sidebar-accent) 40%, var(--background));
+}
+aside {
+  position: sticky;
+  top: 0;
+  height: calc(100dvh - 8px);
+  flex: none;
+  width: 224px;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 10px;
+  gap: 6px;
+  overflow: auto;
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-frame-left);
+}
+aside header {
+  gap: 4px;
+  min-height: 44px;
+}
+#collapse {
+  flex: none;
+}
+.brand {
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.45px;
+}
+.scrim,
+.collapsed aside {
+  display: none;
+}
+#theme {
+  font-size: 13px;
+}
+#theme-label {
+  margin-left: auto;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  color: var(--muted-foreground);
+}
+button.compact {
+  padding: 6px;
+}
+button svg {
+  width: 16px;
+  height: 16px;
+}
+aside nav,
+aside footer {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+small {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+  letter-spacing: 0.7px;
+}
+aside nav small {
+  margin: 12px 9px 4px;
+  font-size: 12px;
+  letter-spacing: 0;
+  text-transform: none;
+  font-weight: 500;
+}
+aside nav small:not(:first-child) {
+  margin-top: 18px;
+}
+aside footer {
+  margin-top: auto;
+}
+aside nav button,
+aside footer > button {
+  justify-content: flex-start;
+  gap: 9px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  min-height: 32px;
+  width: 100%;
+  background: none;
+  border: none;
+  color: var(--subtle);
+  text-align: left;
+}
+aside button svg {
+  width: 17px;
+  height: 17px;
+}
+aside nav button[aria-current='page'],
+aside nav button[aria-current='page']:hover:enabled {
+  background: var(--nav-active-bg);
+  color: var(--sidebar-active);
+  font-weight: 600;
+}
+aside nav button:hover:enabled,
+aside footer button:hover:enabled {
+  background: var(--sidebar-accent);
+}
+.surface {
+  min-width: 0;
+  flex: 1;
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-left: none;
+  border-radius: var(--radius-frame-right);
+  overflow: clip;
+}
+.collapsed .surface {
+  border-left: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+.topbar {
+  padding: 8px 16px 0;
+  min-height: 52px;
+  font-size: 14px;
+}
+.topbar > div,
+.meta,
+.meta span,
+.tabs,
+.tabs > div,
+.plan-row,
+.pair,
+.step-heading,
+.mapping,
+.event-field,
+.flow,
+.node {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.topbar > div {
+  color: var(--muted-foreground);
+  min-width: 0;
+}
+.topbar span,
+.plan-row strong {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.topbar strong {
+  font-weight: 500;
+  color: var(--foreground);
+}
+.topbar > div > svg {
+  width: 13px;
+  color: var(--ring);
+}
+#show {
+  display: none;
+}
+.collapsed #show {
+  display: flex;
+}
+.heading {
+  gap: 18px;
+  margin-bottom: 16px;
+}
+.heading p {
+  margin-top: 4px;
+  font-size: 14px;
+  font-weight: 450;
+}
+.heading button {
+  flex: none;
+}
+button.primary {
+  font-weight: 550;
+  padding-inline: 14px;
+  font-size: 14px;
+}

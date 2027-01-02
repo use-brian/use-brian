@@ -1,0 +1,12 @@
+{
+  "name": "@brian-made/stylelint-plugin-ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./index.mjs",
+  "dependencies": {
+    "@brian-made/ui-policy": "0.1.0",
+    "postcss-selector-parser": "^7.1.0"
+  },
+  "peerDependencies": {"stylelint": "^17.0.0"}
+}
