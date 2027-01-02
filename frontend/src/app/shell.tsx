@@ -48,13 +48,9 @@ const logo = (
 )
 
 const mobile = matchMedia('(max-width: 790px)')
-// The same class opens the phone drawer and collapses the desktop sidebar.
-// A layout refresh can deliver a media event without crossing the breakpoint.
-let phoneLayout = mobile.matches
+// A temporary viewport change must not reset the desktop sidebar preference.
 mobile.addEventListener('change', () => {
-  if (phoneLayout === mobile.matches) return
-  phoneLayout = mobile.matches
-  app.classList.remove('collapsed')
+  if (!mobile.matches) app.classList.remove('drawer-open')
 })
 
 export async function load(id = selected, navigating = false) {
@@ -145,14 +141,14 @@ function render(ws: Workspace, all: Workspace[]) {
   const redraw = () => load(ws.id)
   function go(next: View) {
     clearNotice()
-    if (mobile.matches) app.classList.remove('collapsed')
+    app.classList.remove('drawer-open')
     view = next
     load(ws.id, true)
   }
   function switchTo(id: string) {
     clearNotice()
     view = 'plugins'
-    app.classList.remove('collapsed')
+    app.classList.remove('collapsed', 'drawer-open')
     load(id)
   }
   function createWorkspace() {
@@ -183,8 +179,9 @@ function render(ws: Workspace, all: Workspace[]) {
     )
   }
   function toggle() {
-    const collapsed = app.classList.toggle('collapsed')
-    const visible = mobile.matches ? collapsed : !collapsed
+    const visible = mobile.matches
+      ? app.classList.toggle('drawer-open')
+      : !app.classList.toggle('collapsed')
     app.querySelector<HTMLButtonElement>(visible ? '#collapse' : '#show')?.focus()
   }
   const link = (id: View) => (

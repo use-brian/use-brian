@@ -45,7 +45,7 @@ pre {
   aside {
     display: none;
   }
-  .collapsed aside {
+  .drawer-open aside {
     display: flex;
     position: fixed;
     z-index: 5;
@@ -55,7 +55,7 @@ pre {
     height: 100dvh;
     border-radius: 0;
   }
-  .collapsed .scrim {
+  .drawer-open .scrim {
     display: block;
     position: fixed;
     inset: 0;
@@ -64,7 +64,7 @@ pre {
     border-radius: 0;
     background: var(--scrim);
   }
-  .collapsed .scrim:hover:enabled {
+  .drawer-open .scrim:hover:enabled {
     background: var(--scrim);
   }
   aside button,

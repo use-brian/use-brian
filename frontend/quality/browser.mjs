@@ -626,6 +626,15 @@ try {
     assert.ok(await show.evaluate((el) => el === document.activeElement))
     if (!phone) assert.ok((await page.locator('.surface').boundingBox()).width >= width - 16)
     await check('plugins-dark')
+    if (!phone) {
+      // Crossing the drawer breakpoint must not reopen a collapsed desktop sidebar.
+      const desktop = page.viewportSize()
+      await page.setViewportSize({ width: 390, height: desktop.height })
+      await page.locator('aside').waitFor({ state: 'hidden' })
+      await page.setViewportSize(desktop)
+      assert.equal(await page.locator('aside').isVisible(), false)
+      assert.ok(await show.evaluate((el) => el === document.activeElement))
+    }
     if (phone) await show.tap()
     else await show.press('Enter')
     assert.ok(await button('Collapse sidebar').evaluate((el) => el === document.activeElement))
