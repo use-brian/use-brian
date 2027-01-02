@@ -67,6 +67,29 @@
   color: var(--muted-foreground);
   overflow-wrap: anywhere;
 }
+.plan-type small {
+  display: block;
+  font-size: inherit;
+  letter-spacing: normal;
+  text-transform: none;
+  font-weight: inherit;
+}
+.filter-condition {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.schedule-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+.schedule-days legend {
+  margin-bottom: 6px;
+}
 .plan-row button:first-child {
   min-width: 44px;
   justify-content: flex-start;

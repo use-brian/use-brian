@@ -85,7 +85,7 @@ func TestEventRetry(t *testing.T) {
 }
 
 func TestDecodeEventDefaults(t *testing.T) {
-	event, err := DecodeEvent([]byte(`{"trigger":"cronjob","previous":{"action":"fake"},"history":[{"attempt":1}],"metadata":{"signature":"unverified"}}`))
+	event, err := DecodeEvent([]byte(`{"trigger":"schedule","previous":{"action":"fake"},"history":[{"attempt":1}],"metadata":{"signature":"unverified"}}`))
 	if err != nil {
 		t.Fatal(err)
 	}

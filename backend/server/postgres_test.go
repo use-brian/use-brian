@@ -84,7 +84,7 @@ func TestPostgresWorkflows(t *testing.T) {
 	if demo.Code != http.StatusOK || demo.Header().Get("X-Workflow-Run-ID") == "" {
 		t.Fatalf("demo not recorded: %d %s", demo.Code, demo.Body)
 	}
-	const count = `{"trigger":"cronjob","action":"count"}`
+	const count = `{"trigger":"schedule","action":"count"}`
 	if first := postEvent(handler, count, ""); !strings.Contains(first.Body.String(), `"count":1`) {
 		t.Fatal(first.Body)
 	}
@@ -203,7 +203,7 @@ func TestPostgresCounterRecovery(t *testing.T) {
 	conn, open := testDatabase(t)
 	db := open()
 	defer db.Close()
-	event, err := workflow.DecodeEvent([]byte(`{"trigger":"cronjob","action":"count"}`))
+	event, err := workflow.DecodeEvent([]byte(`{"trigger":"schedule","action":"count"}`))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -27,7 +27,7 @@ def external_cases(index, size):
         prefix = [topic+": ", "For "+topic+", ", topic+" — ", topic+" / "][index%4]
         if trigger == "webhook":
             prefix += "webhook: "
-        elif trigger == "cronjob":
+        elif trigger == "schedule":
             prefix += "every morning, "
         jobs.append(dict(apps=selected, level=LEVELS[len(jobs)//10], trigger=trigger,
                          sector=sector, request=prefix+phrase, tests=tests))
@@ -75,7 +75,7 @@ def external_cases(index, size):
     job("", "one Dispatch ticket per pending job item with its title",each(TICKET),get(done=True))
     job("projects","one Dispatch ticket per task using its title",
         fixture(TICKET+" "+TICKET,seeds=[dict(action="createTask",data=dict(title=x)) for x in (first,second)]),
-        fixture(),trigger="cronjob")
+        fixture(),trigger="schedule")
     job("", "from this Dispatch job make a Dispatch batch and a linked item, both named after job",
         get(BATCH+" "+ITEM,match={BATCH:plain, ITEM:plain}))
     job("crm", "Dispatch job title to new company and Dispatch alert",get("createCompany "+ALERT,match={"createCompany":plain,ALERT:plain}))

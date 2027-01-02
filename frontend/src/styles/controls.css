@@ -118,14 +118,14 @@
   border: 1px solid var(--border);
   padding: 10px 12px;
 }
-:is(.members, .planner-tools) [data-slot='checkbox'] {
+:is(.members, .planner-tools, .timer-options) [data-slot='checkbox'] {
   flex: none;
   width: 24px;
   height: 24px;
   border: 1px solid var(--ring);
   cursor: pointer;
 }
-:is(.members, .planner-tools) .check:has(:focus-visible) {
+:is(.members, .planner-tools, .timer-options) .check:has(:focus-visible) {
   background: var(--accent);
   border-radius: var(--radius-xs);
 }

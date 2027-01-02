@@ -17,6 +17,7 @@ import { FlowControls, controlsAt, removeControl, saveControls } from './flow-co
 import { InputMappings, mappingsAt, saveMappings } from './mappings'
 import { actionsOf, type Kind, type Library, type Plan } from './model'
 import { ToolPicker } from './tool-picker'
+import { EventFilters, TimerFields, triggerSettings } from './triggers'
 
 export function openBuilder(library: Library, kind: Kind, plan?: Plan) {
   const { ws, workflows, tools, redraw, available, endpoint } = library
@@ -134,6 +135,8 @@ export function openBuilder(library: Library, kind: Kind, plan?: Plan) {
             />
           </Label>
         )}
+        {flow && trigger === 'schedule' && <TimerFields timer={plan?.schedule} />}
+        {flow && <EventFilters filter={plan?.filter} />}
         <div className="canvas flow" role="region" aria-label={copy.workflowSteps}>
           {nodes.map((n, i) => (
             <Button
@@ -331,7 +334,7 @@ export function openBuilder(library: Library, kind: Kind, plan?: Plan) {
         ...(steps[0] === 'llm' ? { goal: data.get('goal'), allowedTools: [...selected] } : {}),
         ...(flow
           ? {
-              trigger: data.get('trigger'),
+              ...triggerSettings(data, plan?.schedule),
               onSuccess: data.get('onSuccess'),
               onFailure: data.get('onFailure'),
             }

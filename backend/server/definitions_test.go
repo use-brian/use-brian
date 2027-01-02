@@ -126,7 +126,7 @@ func TestPostgresWorkflowLibrary(t *testing.T) {
 	if err := conn.QueryRow(ctx, `SELECT history #>> '{0,action,steps,1,result,text}' FROM workflow_runs WHERE id=$1 AND status='succeeded'`, pending.ID).Scan(&result); err != nil || result != "SAM" {
 		t.Fatalf("recovery did not use original version: %q %v", result, err)
 	}
-	next := libraryRequest(t, h, "POST", "/api/events", `{"workflow":"format","trigger":"cronjob","data":{"text":" other "}}`, "", 200)
+	next := libraryRequest(t, h, "POST", "/api/events", `{"workflow":"format","trigger":"schedule","data":{"text":" other "}}`, "", 200)
 	if !strings.Contains(next.Body.String(), `"workflowVersion":2`) || !strings.Contains(next.Body.String(), `"text":"other"`) || next.Header().Get("X-Workflow-Run-ID") == id {
 		t.Fatalf("unexpected updated run %s", next.Body)
 	}

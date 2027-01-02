@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"time"
@@ -68,6 +69,16 @@ func serveDeployment(deployment deployment) error {
 		Handler:           deployment.routes(store, handlers, catalog),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
+	listener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		return err
+	}
+	if store != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { defer close(done); deployment.scheduleLoop(ctx, store, handlers, catalog) }()
+		defer func() { cancel(); <-done }()
+	}
 	log.Printf("API listening on http://%s", server.Addr)
-	return server.ListenAndServe()
+	return server.Serve(listener)
 }

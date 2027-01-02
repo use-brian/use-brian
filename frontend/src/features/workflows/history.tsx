@@ -192,12 +192,13 @@ function rerun(ws: Workspace, run: Detail, open: (id: string) => void) {
         fields.push('"metadata":' + editedObject(copy.eventMetadata, editedMeta))
       let created: string | undefined
       try {
-        await request(
+        const response = await request<{ status?: string }>(
           base(ws.id) + '/runs/' + encodeURIComponent(run.id) + '/rerun',
           'POST',
           '{' + fields.join(',') + '}',
           (id) => (created = id),
         )
+        if (!created && response.status === 'filtered') throw Error(copy.filteredEvent)
       } catch (e) {
         if (!created) {
           if (e instanceof DOMException && e.name === 'TimeoutError') throw Error(copy.rerunTimeout)

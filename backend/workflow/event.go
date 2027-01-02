@@ -15,9 +15,9 @@ import (
 type Trigger string
 
 const (
-	TriggerWebhook Trigger = "webhook"
-	TriggerMessage Trigger = "message"
-	TriggerCronjob Trigger = "cronjob"
+	TriggerWebhook  Trigger = "webhook"
+	TriggerMessage  Trigger = "message"
+	TriggerSchedule Trigger = "schedule"
 )
 
 type Event struct {
@@ -101,7 +101,7 @@ func DecodeEvent(body []byte) (Event, error) {
 		return Event{}, err
 	}
 	if !event.Trigger.valid() {
-		return Event{}, errors.New("trigger must be webhook, message or cronjob")
+		return Event{}, errors.New("trigger must be webhook, message or schedule")
 	}
 	if len(event.Data) == 0 {
 		event.Data = json.RawMessage("{}")
@@ -115,7 +115,7 @@ func DecodeEvent(body []byte) (Event, error) {
 }
 
 func (t Trigger) valid() bool {
-	return t == TriggerWebhook || t == TriggerMessage || t == TriggerCronjob
+	return t == TriggerWebhook || t == TriggerMessage || t == TriggerSchedule
 }
 
 func (event Event) hasPlan() bool {

@@ -5,7 +5,7 @@ import { audience, type Workspace } from '@/api/workspace'
 export const triggers = [
   { value: 'message', label: copy.message },
   { value: 'webhook', label: copy.webhook },
-  { value: 'cronjob', label: copy.cronJob },
+  { value: 'schedule', label: copy.schedule },
 ]
 
 export function tags(ws: Workspace, tag?: string, locked = false) {

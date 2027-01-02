@@ -433,9 +433,11 @@ three attempts in order.
 ## Incoming events
 
 Send a JSON object to `POST /api/events` (up to 1 MiB). The supported
-`trigger` values are `webhook`, `message`, and `cronjob`. A webhook sender,
-message consumer, or external scheduler can use the same endpoint. The
-backend does not poll a message broker or schedule jobs itself.
+`trigger` values are `webhook`, `message`, and `schedule`. A saved `schedule`
+workflow runs automatically with PostgreSQL and a running API server. Manual
+events do not set or advance timers. Optional event filters gate execution
+before a run is created. See [Schedules and event filters](docs/workflow-triggers.md)
+for the five timing modes, examples, time zones and matching rules.
 
 With `WORKFLOW_SIGNING_SECRET` unset, try this local example.
 
@@ -483,7 +485,7 @@ use the same totals per workspace, visibility tag and trigger in `workflow_count
 ```sh
 curl http://127.0.0.1:8080/api/events \
   -H 'Content-Type: application/json' \
-  -d '{"trigger":"cronjob","action":"count","data":{"job":"daily-report"}}'
+  -d '{"trigger":"schedule","action":"count","data":{"job":"daily-report"}}'
 ```
 
 To enable `notify`, set `WORKFLOW_NOTIFY_URL` before starting the backend.

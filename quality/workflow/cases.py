@@ -56,7 +56,7 @@ def panel(index):
         return job(apps, request, read("deal","createProject "+extra,{"stage":"won"}),
                    read("deal",other,{"stage":"lost"}))
     def batch(request, apps="projects page", target="renderPage", empty=""):
-        return job(apps,request,read("list",target+" "+target,True),read("list",empty,False),trigger="cronjob")
+        return job(apps,request,read("list",target+" "+target,True),read("list",empty,False),trigger="schedule")
     def one(app, request, target, data, trigger="message"):
         return job(app,request,fixture(target,data),trigger=trigger)
     text = dict(text=notes)
@@ -206,7 +206,7 @@ def check(draft, case, fixture, runtime):
         key=seed.get("key")
         if key in reads and not actions.intersection(reads[key]):
             return "missing source read for "+key
-    if case["trigger"]=="cronjob" and "listTasks" not in actions:
+    if case["trigger"]=="schedule" and "listTasks" not in actions:
         return "missing task list"
     for required in fixture.get("must",[]):
         if required not in actions:
@@ -229,7 +229,7 @@ def check(draft, case, fixture, runtime):
     actual=Counter({k:len(v) for k,v in writes.items() if v})
     if actual!=Counter(fixture["expect"]):
         return f'expected writes {fixture["expect"]}, got {dict(actual)}'
-    if case["trigger"]=="cronjob" and "title" in case["request"]:
+    if case["trigger"]=="schedule" and "title" in case["request"]:
         originals=sorted(seed["data"]["title"] for seed in fixture["seeds"])
         saved=sorted(row["title"] for group in writes.values() for row in group)
         if saved!=originals:

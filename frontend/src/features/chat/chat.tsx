@@ -16,7 +16,7 @@ type Post = {
   status?: string
 }
 type Page = { messages: Post[]; commands: string[]; more: boolean }
-type Reply = { result?: unknown; attempts?: unknown }
+type Reply = { result?: unknown; attempts?: unknown; status?: string }
 type Props = {
   ws: Workspace
   tag: string
@@ -195,6 +195,10 @@ function Conversation({ ws, tag, change, details, workflows }: Props) {
       const response = await request<Reply>(path, 'POST', { tag, text }, (id) => {
         runId = id
       })
+      if (response.status === 'filtered') {
+        fail(copy.filteredEvent)
+        return
+      }
       if (runId) {
         const result = response.result ?? response.attempts
         if (result != null)

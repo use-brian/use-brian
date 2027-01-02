@@ -118,7 +118,7 @@ class ExternalChecks(unittest.TestCase):
             self.assertIn("dispatch",case["apps"])
             self.assertEqual(len(case["apps"]),len(set(case["apps"])))
             for fixture in case["tests"]:
-                if case["trigger"]=="cronjob" and not fixture["seeds"]:
+                if case["trigger"]=="schedule" and not fixture["seeds"]:
                     self.assertFalse(fixture["expect"])
                     continue
                 self.assertTrue(any("Dispatch" in op for op in fixture.get("must",[])+fixture["expect"]))

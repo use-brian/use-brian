@@ -62,7 +62,7 @@ def difficulty_cases(index,size):
         prefix=[f"{topic}: ",f"For {topic}, ",f"{topic} — ",f"{topic} / "][index%4]
         if trigger=="webhook":
             prefix+="webhook: "
-        if trigger=="cronjob":
+        if trigger=="schedule":
             prefix+="each morning, per run: "
         jobs.append(dict(sector=sector,level=LEVELS[len(jobs)//10],trigger=trigger,
                          request=prefix+phrase,apps=active,tests=list(tests)))
@@ -120,7 +120,7 @@ def difficulty_cases(index,size):
     for app,target,label in [("page","renderPage","Page"),("crm","createDeal","deal")]:
         seeds=[dict(action="createTask",data=dict(title=x)) for x in (a,b)]
         add("projects "+app,f"one {label} for every task, copy title",
-            fixture(f"{target} {target}",seeds=seeds),fixture(),trigger="cronjob")
+            fixture(f"{target} {target}",seeds=seeds),fixture(),trigger="schedule")
 
     # 4. Multiple dependent writes with alternate paths.
     for kind in ("page","office"):

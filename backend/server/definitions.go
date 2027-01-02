@@ -28,6 +28,8 @@ func workflowStoreError(w http.ResponseWriter, err error) {
 		http.Error(w, err.Error(), 403)
 	case errors.Is(err, postgres.ErrWorkflowMissing), errors.Is(err, postgres.ErrSequenceMissing):
 		http.Error(w, err.Error(), http.StatusNotFound)
+	case errors.Is(err, postgres.ErrSchedule):
+		http.Error(w, err.Error(), 400)
 	case errors.Is(err, postgres.ErrWorkflowConflict), errors.Is(err, postgres.ErrSequenceConflict):
 		http.Error(w, err.Error(), http.StatusConflict)
 	default:

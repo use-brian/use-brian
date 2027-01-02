@@ -37,7 +37,7 @@ article p {
 .members form .bar {
   justify-content: flex-end;
 }
-:is(.members, .planner-tools) .check {
+:is(.members, .planner-tools, .timer-options) .check {
   cursor: pointer;
   min-height: 32px;
   display: flex;
@@ -46,7 +46,7 @@ article p {
 }
 /* The focusable Base UI checkbox is the visible control. Its auxiliary form
    input only serializes the value and must not add a second pointer target. */
-:is(.members, .planner-tools) .check input[aria-hidden='true'] {
+:is(.members, .planner-tools, .timer-options) .check input[aria-hidden='true'] {
   display: none;
 }
 .members .danger {

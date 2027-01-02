@@ -126,7 +126,7 @@ and the [permission guide](permissions.md) describes membership and visibility.
 
 | ID | Required behavior |
 | --- | --- |
-| E1 | Accept webhook, message and cronjob events over HTTP. An external sender, consumer or scheduler submits the trigger, structured data and optional user and timestamp. Generate a UTC timestamp when omitted. |
+| E1 | Accept webhook, message and schedule events over HTTP. Generate a UTC timestamp when omitted. Dispatch saved one-time, daily, weekly, monthly and cron schedules automatically in their configured time zones. Apply [event filters](workflow-triggers.md) before starting a run. |
 | E2 | Support inline execution and invocation by saved name. Bind fresh event data to the resolved definition. Reject overrides of saved actions, mappings, goal, routes or version. |
 | E3 | Fixed chains use one attempt and an automatic success check by default. Stop at the first unsuccessful step. Developers can configure custom evaluators and attempt budgets in Go. |
 | E4 | On retry, preserve the original event and metadata. Action and Eval can access any earlier iteration. Eval also receives the current action result. Commit the attempt before the next one starts when using PostgreSQL. |
@@ -216,8 +216,7 @@ established. Report the observation window and sample size with each.
 
 ## Scope limits and open decisions
 
-The current release has no built-in scheduler,
-broker consumer, separate reader and editor permissions, approval step, or automatic rollback
+The current release has no built-in broker consumer, separate reader and editor permissions, approval step, or automatic rollback
 of external writes. The planner selects tools during a run. It does not
 publish a new reusable workflow.
 

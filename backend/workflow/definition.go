@@ -3,6 +3,7 @@ package workflow
 import (
 	"errors"
 	"regexp"
+	"time"
 )
 
 // Definition contains the reusable part of a workflow. Data, user information
@@ -10,6 +11,7 @@ import (
 type Definition struct {
 	Name              string               `json:"name"`
 	Trigger           Trigger              `json:"trigger,omitempty"`
+	Schedule          *Schedule            `json:"schedule,omitempty"`
 	Filter            *EventFilter         `json:"filter,omitempty"`
 	Action            string               `json:"action,omitempty"`
 	Actions           []string             `json:"actions,omitempty"`
@@ -57,6 +59,14 @@ func (d Definition) Bind(event Event) (Event, error) {
 	}
 	if event.Trigger == "" {
 		event.Trigger = d.Trigger
+	}
+	if d.Schedule != nil {
+		if d.Trigger != TriggerSchedule {
+			return Event{}, errors.New("schedule settings require the schedule trigger")
+		}
+		if _, err := d.Schedule.Next(time.Now()); err != nil {
+			return Event{}, err
+		}
 	}
 	event.Filter = d.Filter
 	event.Workflow = d.Name

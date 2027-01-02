@@ -217,6 +217,13 @@ BEGIN
 END
 $counts$;
 CREATE INDEX IF NOT EXISTS visible_items ON workspace_items(workspace_id,provider,archived,tag,updated_at DESC);
+-- A definition edit and its timer change are a single version-checked write.
+ALTER TABLE workflow_definitions
+    ADD COLUMN IF NOT EXISTS next_run_at timestamptz,
+    ADD COLUMN IF NOT EXISTS schedule_owner text,
+    ADD COLUMN IF NOT EXISTS schedule_retry_at timestamptz,
+    ADD COLUMN IF NOT EXISTS schedule_status text NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS workflow_due ON workflow_definitions(next_run_at) WHERE next_run_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS visible_workflows ON workflow_definitions(workspace_id,tag,name);
 CREATE INDEX IF NOT EXISTS visible_sequences ON action_sequences(workspace_id,tag,name);
 CREATE INDEX IF NOT EXISTS visible_runs ON workflow_runs(workspace_id,tag,started_at DESC);

@@ -63,9 +63,9 @@ func TestRerun(t *testing.T) {
 	if details(source) != before {
 		t.Fatal("source changed")
 	}
-	inline := post("/events", `{"trigger":"cronjob","actions":["trim","uppercase"],"data":{"text":" old "}}`, 200)
+	inline := post("/events", `{"trigger":"schedule","actions":["trim","uppercase"],"data":{"text":" old "}}`, 200)
 	inlineID := post("/runs/"+inline+"/rerun", `{"data":{"text":" new "}}`, 200)
-	if trace := details(inlineID); !strings.Contains(trace, `"text":"NEW"`) || !strings.Contains(trace, `"trigger":"cronjob"`) {
+	if trace := details(inlineID); !strings.Contains(trace, `"text":"NEW"`) || !strings.Contains(trace, `"trigger":"schedule"`) {
 		t.Fatal(trace)
 	}
 	libraryRequest(t, h, "PUT", base+"/plugins/page", "", "", 200)

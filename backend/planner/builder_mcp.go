@@ -23,7 +23,7 @@ type authorSession struct {
 
 type beginArgs struct {
 	Name    string           `json:"name" jsonschema:"Short workflow slug"`
-	Trigger workflow.Trigger `json:"trigger,omitempty" jsonschema:"message (default), webhook or cronjob"`
+	Trigger workflow.Trigger `json:"trigger,omitempty" jsonschema:"message (default), webhook or schedule"`
 }
 type addArgs struct {
 	Action      string                `json:"action"`
@@ -54,7 +54,7 @@ func (s *authorSession) server() *mcp.Server {
 		if a.Trigger == "" {
 			a.Trigger = workflow.TriggerMessage
 		}
-		if a.Trigger != workflow.TriggerMessage && a.Trigger != workflow.TriggerWebhook && a.Trigger != workflow.TriggerCronjob {
+		if a.Trigger != workflow.TriggerMessage && a.Trigger != workflow.TriggerWebhook && a.Trigger != workflow.TriggerSchedule {
 			return nil, receipt{}, errors.New("unsupported trigger")
 		}
 		s.draft = workflow.Definition{Name: a.Name, Trigger: a.Trigger, InputMappings: map[int]workflow.InputMap{}, ForEach: map[int]workflow.FieldRef{}, Branches: map[int]workflow.Branch{}, AgentInstructions: map[int]string{}, AgentOutputs: map[int]workflow.OutputSchema{}}

@@ -72,7 +72,7 @@ export async function runWorkflow(library: Library, root: HTMLElement, plan: Pla
             throw Error(copy.checkTheValueTypeFor + key)
           data[key] = value
         }
-        const response = await request(
+        const response = await request<{ status?: string }>(
           endpoint('workflows') + '/' + encodeURIComponent(plan.name) + '/run',
           'POST',
           {
@@ -82,7 +82,10 @@ export async function runWorkflow(library: Library, root: HTMLElement, plan: Pla
           },
           remember,
         )
-        setResult(response)
+        if (response.status === 'filtered') {
+          setMessage(copy.filteredEvent)
+          setSent(false)
+        } else setResult(response)
       } catch (e) {
         setMessage((e as Error).message)
         setSent(false)

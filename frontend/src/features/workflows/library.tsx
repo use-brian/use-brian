@@ -1,6 +1,6 @@
 import { copy } from '@/messages'
 import { Button, Label, Input, Textarea, present, icon, modal, error } from '@/components'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { request } from '@/api/client'
 import { audience, base, type Workspace } from '@/api/workspace'
 import { openBuilder } from './builder'
@@ -85,7 +85,31 @@ export async function plans(root: HTMLElement, ws: Workspace, redraw: () => Prom
     const [query, search] = useState('')
     const [busy, setBusy] = useState(false)
     const [filter, setFilter] = useState<Kind | 'all'>('all')
-    const visible = list.filter(
+    // Refresh due timers in place, without resetting search or an open editor.
+    const [entries, setEntries] = useState(list)
+    useEffect(() => {
+      const due = entries.flatMap((e) => e.nextRunAt ? [Date.parse(e.nextRunAt)] : [])
+      if (!due.length) return
+      let disposed = false
+      const delay = Math.min(2 ** 31 - 1, Math.max(5000, Math.min(...due) - Date.now() + 1500))
+      const timer = window.setTimeout(async () => {
+        if (!root.isConnected) return
+        try {
+          const latest = await request<Summary[]>(endpoint('workflows'))
+          const byName = new Map(latest.map((w) => [w.name, w]))
+          if (!disposed) setEntries(entries.map((item) =>
+            item.kind === 'workflows' ? { ...byName.get(item.name) ?? item, kind: item.kind } : item,
+          ))
+        } catch {
+          // Keep the current list if offline. Manual refresh still reports errors.
+        }
+      }, delay)
+      return () => {
+        disposed = true
+        window.clearTimeout(timer)
+      }
+    }, [entries])
+    const visible = entries.filter(
       (item) =>
         (filter === 'all' || item.kind === filter) &&
         item.name.toLowerCase().includes(query.trim().toLowerCase()),
@@ -161,7 +185,8 @@ export async function plans(root: HTMLElement, ws: Workspace, redraw: () => Prom
                   <strong>{item.name}</strong>
                 </Button>
                 <span className="plan-type">
-                  {item.kind === 'workflows' ? copy.workflow : copy.sequence}
+                  {item.scheduleStatus ? copy.scheduleStatus[item.scheduleStatus] : item.kind === 'workflows' ? copy.workflow : copy.sequence}
+                  {item.nextRunAt && <small>{copy.nextRun(new Date(item.nextRunAt).toLocaleString())}</small>}
                 </span>
                 {ws.member && <span>{audience(ws, item.tag)}</span>}
                 <span>

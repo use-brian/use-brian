@@ -5,7 +5,7 @@ panel,slot,phase,industry,difficulty,apps,request,trigger,fixtures
 1,4,development,construction,medium,office page,"Office report to Page, same text and title",message,1
 1,5,development,construction,medium,page projects,Webhook: create a Page then a task with its title,webhook,1
 1,6,development,construction,complicated,crm projects,won deal? start a project. otherwise skip,message,2
-1,7,development,construction,complicated,projects page,"nightly, one Page per task, use its title",cronjob,2
+1,7,development,construction,complicated,projects page,"nightly, one Page per task, use its title",schedule,2
 1,8,development,construction,complicated,page office,make this Page an Office doc,message,1
 1,9,development,construction,super complicated,page office crm projects,Page todos to new project with tasks. No todos? skip.,message,2
 1,10,development,construction,super complicated,page office crm projects,"From Office minutes, if actions exist create a project and linked tasks plus a Page summary. Otherwise just a Page.",message,2
@@ -14,7 +14,7 @@ panel,slot,phase,industry,difficulty,apps,request,trigger,fixtures
 2,3,development,retail,medium,projects crm,brief me on this task,message,1
 2,4,development,retail,medium,crm page,deal notes into a Page with same title,message,1
 2,5,development,retail,medium,projects crm,webhook company then matching project,webhook,1
-2,6,development,retail,complicated,projects crm,cron: copy task titles into CRM companies,cronjob,2
+2,6,development,retail,complicated,projects crm,cron: copy task titles into CRM companies,schedule,2
 2,7,development,retail,complicated,crm projects,"Project + kickoff task if deal won, else follow-up task",message,2
 2,8,development,retail,complicated,office projects crm,Office action items into individual tasks,message,2
 2,9,development,retail,super complicated,page office crm projects,Office stock notes: new project with its tasks only if work exists.,message,2
@@ -26,7 +26,7 @@ panel,slot,phase,industry,difficulty,apps,request,trigger,fixtures
 3,5,development,publishing,medium,projects,text webhook to one concise task,webhook,1
 3,6,development,publishing,complicated,crm projects,"deal won -> project + linked task, else no changes",message,2
 3,7,development,publishing,complicated,page crm,Page mentions companies: one CRM company per name,message,2
-3,8,development,publishing,complicated,projects,every morning create a project per task using its title,cronjob,2
+3,8,development,publishing,complicated,projects,every morning create a project per task using its title,schedule,2
 3,9,development,publishing,super complicated,page office crm projects,Editorial Page to new project and linked tasks if actionable. Else make an Office document.,message,2
 3,10,development,publishing,super complicated,page office crm projects,"When Office has work, make project, tasks under it and a CRM deal. Else nothing.",message,2
 4,1,development,hospitality,easy,projects office,webhook: task please,webhook,1
@@ -34,7 +34,7 @@ panel,slot,phase,industry,difficulty,apps,request,trigger,fixtures
 4,3,development,hospitality,medium,office,summarise the Office handover,message,1
 4,4,development,hospitality,medium,projects page,project notes to Page,message,1
 4,5,development,hospitality,medium,crm,"new company and linked deal, same name",message,1
-4,6,development,hospitality,complicated,projects office,nightly Office doc for each task,cronjob,2
+4,6,development,hospitality,complicated,projects office,nightly Office doc for each task,schedule,2
 4,7,development,hospitality,complicated,page office,Page into a slide deck,message,1
 4,8,development,hospitality,complicated,page crm projects,"If we won, open project, if not save deal summary as Page",message,2
 4,9,development,hospitality,super complicated,page office crm projects,Page work items? group as tasks in one new project and create a Page brief if any.,message,2
@@ -44,7 +44,7 @@ panel,slot,phase,industry,difficulty,apps,request,trigger,fixtures
 5,3,development,logistics,medium,office,download this document,message,1
 5,4,development,logistics,medium,crm projects,company to same-name task,message,1
 5,5,development,logistics,medium,page crm,titled webhook notes: make a Page and same-name deal,webhook,1
-5,6,development,logistics,complicated,projects crm,nightly one CRM opportunity per task,cronjob,2
+5,6,development,logistics,complicated,projects crm,nightly one CRM opportunity per task,schedule,2
 5,7,development,logistics,complicated,projects page,task blocked? create Page about it. else skip,message,2
 5,8,development,logistics,complicated,office projects page,extract each shipment action as task,message,2
 5,9,development,logistics,super complicated,page office crm projects,"If deal won create project and two linked tasks from its notes, else Page of notes.",message,2
@@ -54,7 +54,7 @@ panel,slot,phase,industry,difficulty,apps,request,trigger,fixtures
 6,3,holdout,education,medium,crm office,education — explain this opportunity,message,1
 6,4,holdout,education,medium,page projects,"education — task notes on a new Page, keep title",message,1
 6,5,holdout,education,medium,crm projects,"education — new company, then same-name contact under it",message,1
-6,6,holdout,education,complicated,projects page crm,education — cron: task list to separate same-title Pages,cronjob,2
+6,6,holdout,education,complicated,projects page crm,education — cron: task list to separate same-title Pages,schedule,2
 6,7,holdout,education,complicated,office projects,"education — Office minutes into standalone to-dos, ignore nonactions",message,2
 6,8,holdout,education,complicated,crm projects page,"education — Turn wins into projects, other deals into tasks",message,2
 6,9,holdout,education,super complicated,page office crm projects,"education — If Page has next steps start a project with one linked task per step, else make a recap Page",message,2
@@ -64,7 +64,7 @@ panel,slot,phase,industry,difficulty,apps,request,trigger,fixtures
 7,3,holdout,energy,medium,page office,energy — Page to Office document please,message,1
 7,4,holdout,energy,medium,page projects,"energy — task notes on a new Page, keep title",message,1
 7,5,holdout,energy,medium,crm projects,"energy — new company, then same-name contact under it",message,1
-7,6,holdout,energy,complicated,projects page crm,energy — cron: task list to separate same-title Pages,cronjob,2
+7,6,holdout,energy,complicated,projects page crm,energy — cron: task list to separate same-title Pages,schedule,2
 7,7,holdout,energy,complicated,projects page,energy — Separate tasks for work listed on this Page,message,2
 7,8,holdout,energy,complicated,crm projects page,"energy — Turn wins into projects, other deals into tasks",message,2
 7,9,holdout,energy,super complicated,page office crm projects,"energy — Win? create a project, linked task, and a Page from notes. Else a follow-up task.",message,2
@@ -74,7 +74,7 @@ panel,slot,phase,industry,difficulty,apps,request,trigger,fixtures
 8,3,holdout,events,medium,page office,events — Page to Office document please,message,1
 8,4,holdout,events,medium,page office crm,events — company overview on Page using notes,message,1
 8,5,holdout,events,medium,crm projects,"events — new company, then same-name contact under it",message,1
-8,6,holdout,events,complicated,projects page crm,events — cron: task list to separate same-title Pages,cronjob,2
+8,6,holdout,events,complicated,projects page crm,events — cron: task list to separate same-title Pages,schedule,2
 8,7,holdout,events,complicated,office projects,"events — Office minutes into standalone to-dos, ignore nonactions",message,2
 8,8,holdout,events,complicated,projects crm,"events — Blocked task? create a deal bearing its name, otherwise nothing",message,2
 8,9,holdout,events,super complicated,page office crm projects,events — Create project with linked tasks if Office checklist isn't empty. Include recap on a Page.,message,2
@@ -84,7 +84,7 @@ panel,slot,phase,industry,difficulty,apps,request,trigger,fixtures
 9,3,holdout,manufacturing,medium,page office,manufacturing — Page to Office document please,message,1
 9,4,holdout,manufacturing,medium,page office crm,manufacturing — company overview on Page using notes,message,1
 9,5,holdout,manufacturing,medium,page projects,manufacturing — titled note -> Page and same-titled new project,message,1
-9,6,holdout,manufacturing,complicated,projects crm,manufacturing — nightly: task titles to separate projects,cronjob,2
+9,6,holdout,manufacturing,complicated,projects crm,manufacturing — nightly: task titles to separate projects,schedule,2
 9,7,holdout,manufacturing,complicated,crm page,"manufacturing — From this Page, save each listed contact by name",message,2
 9,8,holdout,manufacturing,complicated,crm projects page,"manufacturing — Turn wins into projects, other deals into tasks",message,2
 9,9,holdout,manufacturing,super complicated,page office crm projects,"manufacturing — Create a project, linked tasks and matching deal for a nonempty Page checklist",message,2
@@ -94,7 +94,7 @@ panel,slot,phase,industry,difficulty,apps,request,trigger,fixtures
 10,3,holdout,media,medium,page office,media — Page to Office document please,message,1
 10,4,holdout,media,medium,page office crm,media — company overview on Page using notes,message,1
 10,5,holdout,media,medium,page projects,media — titled note -> Page and same-titled new project,message,1
-10,6,holdout,media,complicated,crm projects page,media — cron: make a new deal for every task,cronjob,2
+10,6,holdout,media,complicated,crm projects page,media — cron: make a new deal for every task,schedule,2
 10,7,holdout,media,complicated,projects office,"media — Done task to Office doc, unfinished task to a new project",message,2
 10,8,holdout,media,complicated,projects crm page,media — Save a project and a Page for wins only,message,2
 10,9,holdout,media,super complicated,page office crm projects,"media — Office follow-ups to linked tasks in a new project. If none, just open a deal.",message,2

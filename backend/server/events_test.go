@@ -28,7 +28,7 @@ func postEvent(handler http.Handler, body, signature string) *httptest.ResponseR
 func TestEventTriggers(t *testing.T) {
 	t.Setenv("WORKFLOW_SIGNING_SECRET", "")
 	handler := routes(nil)
-	for _, trigger := range []string{"webhook", "message", "cronjob"} {
+	for _, trigger := range []string{"webhook", "message", "schedule"} {
 		t.Run(trigger, func(t *testing.T) {
 			body := `{"trigger":"` + trigger + `","data":{"demoStart":2,"demoTarget":16,"payload":{"id":"a"}},
 				"metadata":{"user":{"id":"private-user"},"timestamp":"2026-01-02T03:04:05Z"}}`
@@ -87,7 +87,7 @@ func TestInvalidEvent(t *testing.T) {
 	handler := receiveEvent(nil, nil, nil)
 	for _, body := range []string{
 		`{`, `{}`, `{"trigger":"unknown"}`, `{"trigger":"message","data":[]}`,
-		`{"trigger":"cronjob","metadata":{"timestamp":"yesterday"}}`,
+		`{"trigger":"schedule","metadata":{"timestamp":"yesterday"}}`,
 		`{"trigger":"webhook","data":{"demoStart":-1}}`,
 		`{"trigger":"message","data":{"demoTarget":26}}`,
 	} {

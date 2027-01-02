@@ -2,13 +2,34 @@ import type { Provider, Workspace } from '@/api/workspace'
 import type { Controls } from './flow-controls'
 
 export type Kind = 'workflows' | 'sequences'
-export type Summary = { builtin?: boolean; name: string; tag: string; version: number }
+export type Summary = {
+  builtin?: boolean
+  name: string
+  tag: string
+  version: number
+  nextRunAt?: string
+  scheduleStatus?: 'active' | 'paused' | 'completed' | 'filtered' | 'blocked'
+}
+export type Timer = {
+  type: 'once' | 'daily' | 'weekly' | 'monthly' | 'cron'
+  timezone: string
+  time?: string
+  datetime?: string
+  days?: string[]
+  dayOfMonth?: number
+  expression?: string
+  paused?: boolean
+  data?: Record<string, unknown>
+}
+export type Condition = { field?: string; path?: string; operator: string; value?: string }
 export type Ref = { step?: number; item?: boolean; path?: string; field?: string }
 export type Plan = Summary &
   Controls & {
     action?: string
     actions?: string[]
     trigger?: string
+    schedule?: Timer
+    filter?: { mode: 'all' | 'any'; conditions: Condition[] }
     goal?: string
     allowedTools?: string[]
     agentTools?: Record<number, string[]>

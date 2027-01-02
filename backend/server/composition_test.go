@@ -24,7 +24,7 @@ func TestPostgresSequenceAndHandoff(t *testing.T) {
 		"inputMappings":{"3":{"text":{"step":2,"field":"text"},"raw":{"step":1,"field":"text"}}}}`, "", 201)
 	for _, body := range []string{
 		`{"name":"counter","action":"count"}`,
-		`{"name":"format","trigger":"cronjob","actions":["@format"],"onSuccess":"counter"}`,
+		`{"name":"format","trigger":"schedule","schedule":{"type":"daily","time":"09:00","timezone":"UTC"},"actions":["@format"],"onSuccess":"counter"}`,
 		`{"name":"finish","action":"trim","trigger":"message","onSuccess":"counter"}`,
 		`{"name":"report","trigger":"message","actions":["trim","@format","uppercase"],
 		  "inputMappings":{"2":{"text":{"step":1,"path":"/customer/name"}},
