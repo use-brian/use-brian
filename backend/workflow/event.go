@@ -25,6 +25,7 @@ type Event struct {
 	ChatText          string               `json:"-"`                    // Original chat submission, consumed once at run creation.
 	Tag               string               `json:"tag,omitempty"`
 	Trigger           Trigger              `json:"trigger"`
+	Filter            *EventFilter         `json:"filter,omitempty"`
 	Workflow          string               `json:"workflow,omitempty"`
 	WorkflowVersion   int64                `json:"workflowVersion,omitempty"` // Set when resolving a saved workflow.
 	Action            string               `json:"action,omitempty"`
@@ -118,11 +119,14 @@ func (t Trigger) valid() bool {
 }
 
 func (event Event) hasPlan() bool {
-	return event.Action != "" || event.Actions != nil || event.Goal != "" || event.AllowedTools != nil || event.InputMappings != nil || event.AgentInstructions != nil ||
+	return event.Filter != nil || event.Action != "" || event.Actions != nil || event.Goal != "" || event.AllowedTools != nil || event.InputMappings != nil || event.AgentInstructions != nil ||
 		event.AgentTools != nil || event.AgentOutputs != nil || event.ForEach != nil || event.Branches != nil || event.OnSuccess != "" || event.OnFailure != ""
 }
 
 func (event Event) validatePlan() error {
+	if err := event.Filter.validate(); err != nil {
+		return err
+	}
 	if event.Action == "llm" {
 		if strings.TrimSpace(event.Goal) == "" {
 			return errors.New("llm requires a goal")
@@ -175,6 +179,9 @@ func (e Event) Source(_ context.Context, history History) (Event, error) {
 
 // Clone isolates the mutable payload and user information between stages.
 func (e Event) Clone() Event {
+	if e.Filter != nil {
+		e.Filter = &EventFilter{Mode: e.Filter.Mode, Conditions: slices.Clone(e.Filter.Conditions)}
+	}
 	e.Data = bytes.Clone(e.Data)
 	e.OriginalData = bytes.Clone(e.OriginalData)
 	e.AllowedTools = append([]string(nil), e.AllowedTools...)

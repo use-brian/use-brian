@@ -10,6 +10,7 @@ import (
 type Definition struct {
 	Name              string               `json:"name"`
 	Trigger           Trigger              `json:"trigger,omitempty"`
+	Filter            *EventFilter         `json:"filter,omitempty"`
 	Action            string               `json:"action,omitempty"`
 	Actions           []string             `json:"actions,omitempty"`
 	Goal              string               `json:"goal,omitempty"`
@@ -57,6 +58,7 @@ func (d Definition) Bind(event Event) (Event, error) {
 	if event.Trigger == "" {
 		event.Trigger = d.Trigger
 	}
+	event.Filter = d.Filter
 	event.Workflow = d.Name
 	event.Action, event.Actions = d.Action, d.Actions
 	event.AllowedTools = d.AllowedTools

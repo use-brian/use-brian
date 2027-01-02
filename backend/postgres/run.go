@@ -158,6 +158,9 @@ func (r *Run) enqueue(ctx context.Context, name string, result any) (string, err
 	next.Event.Tag = r.tag
 	next.Event.Metadata = r.Event.Metadata
 	next.Event.Metadata.Signature = "" // Original signature covers only the original request.
+	if !next.Event.Matches() {
+		return "", nil
+	}
 	if r.tx == nil {
 		r.tx, err = r.conn.Begin(ctx)
 		if err != nil {

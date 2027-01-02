@@ -120,6 +120,11 @@ func receiveEvent(store *postgres.Store, secret []byte, handlers map[string]acti
 
 func serveWorkflow(w http.ResponseWriter, r *http.Request, store *postgres.Store, event workflow.Event, handlers map[string]actions.Workflow, demoOnly bool) {
 	ctx := r.Context()
+	if !event.Matches() {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"status": "filtered", "workflow": event.Workflow})
+		return
+	}
 	event, next, err := runner.ResolvePlan(ctx, store, event, handlers)
 	if err != nil {
 		planError(w, err)

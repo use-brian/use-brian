@@ -91,6 +91,18 @@ func (e Event) validateControls() error {
 	return nil
 }
 
+func emptyValue(value any) bool {
+	switch v := value.(type) {
+	case string:
+		return strings.TrimSpace(v) == ""
+	case []any:
+		return len(v) == 0
+	case map[string]any:
+		return len(v) == 0
+	}
+	return value == nil
+}
+
 func (b Branch) Match(data json.RawMessage) (bool, error) {
 	var output any
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -104,16 +116,7 @@ func (b Branch) Match(data json.RawMessage) (bool, error) {
 	}
 	switch b.Operator {
 	case "notEmpty", "empty":
-		empty := value == nil
-		switch v := value.(type) {
-		case string:
-			empty = strings.TrimSpace(v) == ""
-		case []any:
-			empty = len(v) == 0
-		case map[string]any:
-			empty = len(v) == 0
-		}
-		return empty == (b.Operator == "empty"), nil
+		return emptyValue(value) == (b.Operator == "empty"), nil
 	case "equals", "notEquals":
 		switch value.(type) {
 		case string, json.Number, bool:
