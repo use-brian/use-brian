@@ -63,6 +63,10 @@ signature checks as other workspace requests.
 
 ## Install a plugin
 
+For Feed, Memory, Brain, Knowledge Graph, Skills Library, Google Workspace,
+Shopify and the Page recording tools see [Library plugins](library-plugins.md).
+They use the same workspace installation controls and MCP endpoint pattern.
+
 Two optional connectors add actions directly to **Workflows**. The
 [Browser plugin](browser.md) uses the member’s paired Chrome extension.
 Choose **Chrome → Connect Chrome** on the installed Browser card.
@@ -179,7 +183,7 @@ edit those workflows.
 | `GET /api/account/profile` | Read the authenticated account’s display name and optional thumbnail. |
 | `PUT /api/account/profile` | Replace your own `displayName` and `avatar`. Send null for either image field to remove the image. Both endpoints accept square base64 PNGs up to 128 pixels per side. |
 | `GET /api/workspaces/{id}/plugins` | List built-in plugins with categories, installation state and tool counts. Filter by capability with `?category=sales`. |
-| `PUT /api/workspaces/{id}/plugins/{plugin}` | Install `page`, `office`, `projects` or `crm`. No body required. Repeating the request preserves the installation timestamp. |
+| `PUT /api/workspaces/{id}/plugins/{plugin}` | Install an ID returned by the catalog, e.g. `page`, `office`, `projects`, `crm`, `feed`, `memory`, `brain`, `graph`, `skills`, `shopify`, `google` or `browser`. No body required. Repeating the request preserves the installation timestamp. |
 | `DELETE /api/workspaces/{id}/plugins/{plugin}` | Uninstall and keep the content. Both operations return the updated workspace. |
 | `GET /api/workspaces/{id}/actions` | List available named actions for the editor, including installed plugin tools. |
 | `/api/workspaces/{id}/events`, `/workflows`, `/sequences`, `/tools` | Use the [standard API](../README.md) with the workspace prefix in place of `/api`. |
@@ -197,7 +201,8 @@ The workflow catalog groups tools by provider and by capability.
 workspace data. Local development starts with shared workspace access.
 Choose **Set up members** in the sidebar, then open **Members** in the workspace menu to manage the roster.
 Use that workspace’s bearer token for its API and MCP requests. The workspace menu lets you sign in to another workspace with a separate token. Installing or removing a plugin requires workspace admin
-access. External connector credentials remain server-wide.
+access. The optional `send_email` and `lookup_contact` actions use server-wide credentials.
+Google Workspace and Shopify require a [member-specific connection](library-plugins.md#server-side-connections).
 
 When `WORKFLOW_SIGNING_SECRET` is configured, sign all workspace and account API
 requests, including MCP requests and scoped tool discovery, with the

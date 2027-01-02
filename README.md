@@ -12,6 +12,10 @@ built-in MCP endpoints and a working Page-to-document workflow.
 The optional [Browser plugin](docs/browser.md) uses your paired Use Brian Chrome
 extension to read websites, follow links and work with tabs and draft forms.
 
+[Library plugins](docs/library-plugins.md) covers Feed, Memory, Brain, Knowledge Graph,
+Skills Library, Page recordings and transcripts, Shopify and Google Workspace.
+For a native window around the same frontend see [Electron desktop](desktop/README.md).
+
 ## Workflow authoring evaluation
 
 The [workflow evaluation guide](quality/workflow/README.md) describes the isolated
@@ -108,7 +112,7 @@ npm run dev
 Open the URL printed by Vite (usually http://localhost:5173).
 Vite proxies `/api` to `http://127.0.0.1:8080`. With PostgreSQL connected,
 create a workspace or use **Personal**, then open **Plugins** and choose
-**Install** on Page, Office, Projects & Tasks or CRM. New workspaces start with no plugins.
+**Install** on an app such as Page, Office, Projects & Tasks, CRM or Feed. New workspaces start with no plugins.
 Use **All categories** to find capabilities such as sales or task management.
 Each installation is a PostgreSQL record for that workspace. Uninstalling
 keeps records, files and history. Previously enabled providers migrate automatically.
