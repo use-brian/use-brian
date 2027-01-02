@@ -1,0 +1,65 @@
+{
+  "name": "use-brian-v2-desktop",
+  "productName": "Use Brian v2",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Desktop client for Use Brian v2",
+  "author": "Use Brian",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "type": "module",
+  "main": "src/main.mjs",
+  "scripts": {
+    "dev": "electron . --vite",
+    "start": "electron .",
+    "test": "node --test test/*.test.mjs",
+    "test:plugins": "node test/plugins.mjs",
+    "prepackage": "node --input-type=module -e \"import { access } from 'node:fs/promises'; await access('../frontend/dist/index.html')\"",
+    "package": "electron-builder --dir --publish never"
+  },
+  "dependencies": {
+    "http-proxy-3": "2.0.2"
+  },
+  "devDependencies": {
+    "electron": "45.8.3",
+    "electron-builder": "26.18.0",
+    "ws": "^8.23.4"
+  },
+  "build": {
+    "appId": "com.usebrian.v2.desktop",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "src/**/*",
+      {
+        "from": "../frontend/dist",
+        "to": "renderer"
+      }
+    ],
+    "mac": {
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Use Brian needs microphone access when you request voice input."
+      },
+      "entitlements": "entitlements.mac.plist",
+      "entitlementsInherit": "entitlements.mac.plist"
+    },
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "onlyLoadAppFromAsar": true
+    }
+  },
+  "overrides": {
+    "app-builder-lib": {
+      "semver": "7.8.6",
+      "minimatch": "11.0.33"
+    },
+    "@electron/universal": {
+      "minimatch": "11.0.33"
+    },
+    "tar": "8.2.5"
+  }
+}
