@@ -17,15 +17,19 @@ var extraPlugins = []Plugin{
 	{ID: "shopify", Name: "Shopify"}, {ID: "google", Name: "Google Workspace"},
 }
 var extraFields = map[string]tools.Field{
-	"source":     {Type: "string", Description: "Citation or source of this entry."},
-	"entityType": {Type: "string", Description: "Entity type, such as person or company."},
-	"fromId":     {Type: "string", Description: "Source entity ID, with the same audience."},
-	"toId":       {Type: "string", Description: "Destination entity ID, with the same audience."},
-	"entityId":   {Type: "string", Description: "Entity ID to filter incoming and outgoing connections."},
-	"campaignId": {Type: "string", Description: "Campaign ID with the same audience."},
-	"channel":    {Type: "string", Description: "Intended distribution channel. No automatic posting."},
-	"state":      {Type: "string", Description: "Editorial or skill activation state."},
-	"review":     {Type: "string", Description: "Reviewer feedback on this draft."},
+	"source":      {Type: "string", Description: "Citation or source of this entry."},
+	"entityType":  {Type: "string", Description: "Entity type, such as person or company."},
+	"fromId":      {Type: "string", Description: "Source entity ID, with the same audience."},
+	"toId":        {Type: "string", Description: "Destination entity ID, with the same audience."},
+	"entityId":    {Type: "string", Description: "Entity ID to filter incoming and outgoing connections."},
+	"campaignId":  {Type: "string", Description: "Campaign ID with the same audience."},
+	"channel":     {Type: "string", Description: "Intended distribution channel. No automatic posting."},
+	"state":       {Type: "string", Description: "Editorial or skill activation state."},
+	"review":      {Type: "string", Description: "Reviewer feedback on this draft."},
+	"recordingId": {Type: "string", Description: "ID of the recording attached to a Page."},
+	"transcript":  {Type: "string", Description: "Transcript captured with permission."},
+	"parts":       {Type: "integer", Description: "Number of audio chunks, 0 for transcript only."},
+	"part":        {Type: "integer", Description: "Zero-based audio chunk index."},
 }
 
 type entryKind struct{ provider, family, create, read, list, update, archive, required, optional string }

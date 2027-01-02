@@ -9,7 +9,7 @@ import (
 )
 
 // Exercise the same authenticated MCP transport as the frontend, including the
-// database visibility filter.
+// database visibility filter and the new Page attachment tables.
 func TestLibraryPlugins(t *testing.T) {
 	_, open := testDatabase(t)
 	db := open()
@@ -43,7 +43,7 @@ func TestLibraryPlugins(t *testing.T) {
 	}
 	admin := member("", "/setup", "Owner")
 	other := member(admin, "/members", "Other")
-	for _, p := range []string{"feed", "brain", "memory", "graph", "skills", "google", "shopify"} {
+	for _, p := range []string{"feed", "brain", "memory", "graph", "skills", "google", "shopify", "page"} {
 		request(other, "PUT", "/plugins/"+p, nil, 403)
 		request(admin, "PUT", "/plugins/"+p, nil, 200)
 	}
@@ -104,6 +104,23 @@ func TestLibraryPlugins(t *testing.T) {
 	if search(admin) != 2 {
 		t.Fatal("reinstall lost memory")
 	}
+	page := read("page", "renderPage", data{"title": "Meeting"})
+	rec := read("page", "saveRecording", data{"pageId": page["pageId"], "transcript": "Violet", "parts": 1, "mimeType": "audio/webm"})
+	audio := data{"recordingId": rec["recordingId"], "part": 0, "base64": "YWJj"}
+	read("page", "uploadRecordingPart", audio)
+	read("page", "uploadRecordingPart", audio)
+	audio["base64"] = "YQ=="
+	call(admin, "page", "uploadRecordingPart", audio, true)
+	delete(audio, "base64")
+	call(other, "page", "getRecordingDownload", audio, true)
+	if read("page", "getRecordingDownload", audio)["base64"] != "YWJj" {
+		t.Fatal("audio mismatch")
+	}
+	if len(read("page", "searchRecording", data{"query": "violet"})["items"].([]any)) != 1 {
+		t.Fatal("missing transcript match")
+	}
+	read("page", "changePageLifecycle", data{"pageId": page["pageId"], "expectedVersion": 1, "archived": true})
+	call(admin, "page", "getRecordingDownload", audio, true)
 	t.Setenv("BRIAN_PLUGIN_CONNECTIONS", `{"another":{"Owner":{"shopify":{"accessToken":"other"}}}}`)
 	call(admin, "shopify", "shopifyGetShop", data{}, true)
 	call(admin, "google", "googleCalendarListCalendars", data{}, true)

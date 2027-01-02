@@ -8,7 +8,7 @@ import (
 )
 
 func TestPluginCapabilities(t *testing.T) {
-	counts := map[string]int{"projects": 8, "crm": 12, "page": 11, "office": 8,
+	counts := map[string]int{"projects": 8, "crm": 12, "page": 17, "office": 8,
 		"feed": 13, "memory": 5, "brain": 6, "graph": 9, "skills": 8, "google": 35, "shopify": 16}
 	for _, p := range Plugins(nil) {
 		if p.Installed || p.ToolCount != counts[p.ID] || !slices.Contains(p.Categories, tools.DataRetrieval) {

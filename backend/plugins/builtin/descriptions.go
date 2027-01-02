@@ -5,7 +5,7 @@ package builtin
 func PluginDescription(provider string) string {
 	switch provider {
 	case "page":
-		return "Page stores notes, checklists and rich text blocks. Read a referenced Page by pageId."
+		return "Page stores notes, checklists, recordings and transcripts. Read a referenced Page by pageId."
 	case "feed":
 		return "Plan campaigns, draft posts and review copy. Does not send to a social network."
 	case "memory":

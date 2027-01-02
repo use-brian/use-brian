@@ -159,6 +159,19 @@ BEGIN
     END IF;
 END
 $library_plugins$;
+CREATE TABLE IF NOT EXISTS page_recordings (
+    workspace_id text NOT NULL, provider text NOT NULL DEFAULT 'page' CHECK(provider='page'),
+    id uuid NOT NULL DEFAULT gen_random_uuid(), page_id uuid NOT NULL, mime text NOT NULL, transcript text NOT NULL,
+    step_key text, UNIQUE(workspace_id,step_key),
+    parts integer NOT NULL CHECK(parts BETWEEN 0 AND 128), created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY(workspace_id,id),
+    FOREIGN KEY(workspace_id,provider,page_id) REFERENCES workspace_items(workspace_id,provider,id)
+);
+CREATE TABLE IF NOT EXISTS page_recording_audio (
+    workspace_id text NOT NULL, id uuid NOT NULL, part integer NOT NULL, audio bytea NOT NULL,
+    PRIMARY KEY(workspace_id,id,part),
+    FOREIGN KEY(workspace_id,id) REFERENCES page_recordings(workspace_id,id) ON DELETE CASCADE
+);
 CREATE INDEX IF NOT EXISTS workspace_item_list ON workspace_items(workspace_id,provider,archived,updated_at DESC);
 CREATE TABLE IF NOT EXISTS workspace_revisions (
     workspace_id text NOT NULL,

@@ -1,6 +1,7 @@
 import { copy } from '@/messages'
 import { useState } from 'react'
 import { edit } from './editor'
+import { recordings } from './recordings'
 import { call } from '@/api/mcp'
 import { audience, type Workspace, type FileProvider } from '@/api/workspace'
 import { itemRef, providerOf, type Family, type Item, type FileItem } from './model'
@@ -61,6 +62,11 @@ export async function files(
       <>
         <header className="heading">
           <h1>{archived ? copy.archive : names[view]}</h1>
+          {view === 'page' && (
+            <Button disabled={!items} onClick={() => recordings(ws, items ?? [])}>
+              {copy.recording.title}
+            </Button>
+          )}
           {!archived && (
             <Button variant="default" onClick={create}>
               {icon('plus')}

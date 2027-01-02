@@ -114,6 +114,9 @@ func (t tool) info() tools.Info {
 	if entry, ok := libraryActions[t.name]; ok {
 		categories = append(categories, tools.Category(entry.kind.family))
 	}
+	if recordingActions[t.name] {
+		categories = append(categories, "recordings")
+	}
 	spec := func(names, description string) tools.DataSpec {
 		m := map[string]tools.Field{}
 		for _, k := range strings.Fields(names) {
@@ -205,6 +208,8 @@ func (t tool) call(ctx context.Context, db *postgres.Store, raw json.RawMessage,
 			v, err = callCloud(ctx, db, t, args)
 		} else if entry, ok := libraryActions[t.name]; ok {
 			v, err = entry.operate(ctx, lib, raw, key)
+		} else if recordingActions[t.name] {
+			v, err = recordingCall(ctx, lib, t.name, raw, key)
 		} else if kind, ok := recordKinds[t.name]; ok {
 			v, err = kind.operate(ctx, lib, t, raw, key)
 		} else {
